@@ -1,0 +1,182 @@
+/* MergenCore Official Monochrome Drop-In Button & Modal Styles
+ * Strict Black & White Swiss-Kinetic Identity — NO blur, NO glassmorphism, NO neon colors.
+ */
+.mc-sdk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 20px;
+  border-radius: 0;
+  border: 1px solid #ffffff;
+  background: #000000;
+  color: #ffffff;
+  font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.mc-sdk-btn:hover:not(:disabled) {
+  background: #ffffff;
+  color: #000000;
+}
+
+.mc-sdk-btn[data-polarity='paper'] {
+  border-color: #000000;
+  background: #ffffff;
+  color: #000000;
+}
+
+.mc-sdk-btn[data-polarity='paper']:hover:not(:disabled) {
+  background: #000000;
+  color: #ffffff;
+}
+
+.mc-sdk-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.86);
+}
+
+.mc-sdk-modal {
+  width: 100%;
+  max-width: 430px;
+  background: #000000;
+  color: #ffffff;
+  border: 1px solid #ffffff;
+  padding: 26px;
+  font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-sizing: border-box;
+}
+
+.mc-sdk-modal[data-polarity='paper'] {
+  background: #ffffff;
+  color: #000000;
+  border-color: #000000;
+}
+
+.mc-sdk-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid currentColor;
+}
+
+.mc-sdk-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.mc-sdk-close {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  padding: 4px 9px;
+  cursor: pointer;
+}
+
+.mc-sdk-close:hover {
+  background: currentColor;
+}
+
+.mc-sdk-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mc-sdk-field label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  opacity: 0.72;
+}
+
+.mc-sdk-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: #0a0a0a;
+  color: #ffffff;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  outline: none;
+}
+
+.mc-sdk-modal[data-polarity='paper'] .mc-sdk-field input {
+  border-color: rgba(0, 0, 0, 0.28);
+  background: #f5f5f4;
+  color: #000000;
+}
+
+.mc-sdk-field input:focus {
+  border-color: currentColor;
+}
+
+.mc-sdk-alert {
+  padding: 10px 12px;
+  border: 1px solid currentColor;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.mc-sdk-submit {
+  width: 100%;
+  padding: 13px 16px;
+  border: 1px solid currentColor;
+  background: #ffffff;
+  color: #000000;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+
+.mc-sdk-modal[data-polarity='paper'] .mc-sdk-submit {
+  background: #000000;
+  color: #ffffff;
+}
+
+.mc-sdk-submit:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.mc-sdk-portal-link {
+  text-align: center;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.75;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.mc-sdk-portal-link:hover {
+  opacity: 1;
+}

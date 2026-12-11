@@ -1,0 +1,288 @@
+import type { ArtistItem, Playlist, ShortcutItem, Track } from "@/types/music";
+
+function makeFlatCover(label: string): string {
+  const initial = (label.trim().charAt(0) || "S").toLocaleUpperCase("tr-TR");
+  const safeChar = initial
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" fill="#222222"/>
+  <text x="256" y="256" dominant-baseline="central" text-anchor="middle" font-family="Inter Tight, sans-serif" font-size="180" font-weight="700" fill="#8A8882">${safeChar}</text>
+</svg>`;
+
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+export const DEMO_TRACKS: Track[] = [
+  {
+    id: "trk-01",
+    uri: "spotify:track:semruk01",
+    title: "Gece Yarısı Frekansı",
+    artist: "Kuzey Rüzgarı",
+    album: "Anatolian Synthwaves",
+    durationMs: 214000,
+    coverUrl: makeFlatCover("G"),
+    accentColor: "#F2F0EA",
+    genre: "Electronic",
+    bpm: 118,
+  },
+  {
+    id: "trk-02",
+    uri: "spotify:track:semruk02",
+    title: "Bozkırda Neon Yağmuru",
+    artist: "Alperen & Echo",
+    album: "Ankara 2099",
+    durationMs: 198000,
+    coverUrl: makeFlatCover("B"),
+    accentColor: "#F2F0EA",
+    genre: "Synthpop",
+    bpm: 124,
+  },
+  {
+    id: "trk-03",
+    uri: "spotify:track:semruk03",
+    title: "Lossless Gökyüzü",
+    artist: "Miraç Kaya",
+    album: "24-Bit Rüyalar",
+    durationMs: 242000,
+    coverUrl: makeFlatCover("L"),
+    accentColor: "#F2F0EA",
+    genre: "Ambient House",
+    bpm: 112,
+  },
+  {
+    id: "trk-04",
+    uri: "spotify:track:semruk04",
+    title: "Bakırköy Terminali",
+    artist: "Sarp & The Analog",
+    album: "Gece Hattı",
+    durationMs: 187000,
+    coverUrl: makeFlatCover("B"),
+    accentColor: "#F2F0EA",
+    genre: "Indie Rock",
+    bpm: 108,
+  },
+  {
+    id: "trk-05",
+    uri: "spotify:track:semruk05",
+    title: "Kutup Işığı (Soloist Mix)",
+    artist: "Selin Derin",
+    album: "Kuzey Yıldızı",
+    durationMs: 229000,
+    coverUrl: makeFlatCover("K"),
+    accentColor: "#F2F0EA",
+    genre: "Melodic Techno",
+    bpm: 126,
+  },
+  {
+    id: "trk-06",
+    uri: "spotify:track:semruk06",
+    title: "Sabah Kahvesi & Plak",
+    artist: "Ege Lo-Fi Collective",
+    album: "Pazar Sessizliği",
+    durationMs: 164000,
+    coverUrl: makeFlatCover("S"),
+    accentColor: "#F2F0EA",
+    genre: "Lo-Fi Beats",
+    bpm: 84,
+  },
+  {
+    id: "trk-07",
+    uri: "spotify:track:semruk07",
+    title: "Yörünge Dışı",
+    artist: "Uzay Odası",
+    album: "Kozmik Dalga",
+    durationMs: 256000,
+    coverUrl: makeFlatCover("Y"),
+    accentColor: "#F2F0EA",
+    genre: "Space Disco",
+    bpm: 120,
+  },
+  {
+    id: "trk-08",
+    uri: "spotify:track:semruk08",
+    title: "Cam Tavanlar",
+    artist: "Deniz Aksu",
+    album: "Minimalist",
+    durationMs: 205000,
+    coverUrl: makeFlatCover("C"),
+    accentColor: "#F2F0EA",
+    genre: "Neo-Classical",
+    bpm: 92,
+  },
+  {
+    id: "trk-09",
+    uri: "spotify:track:semruk09",
+    title: "Kızıl Günbatımı",
+    artist: "Ateş & Ritim",
+    album: "Akdeniz Geceleri",
+    durationMs: 219000,
+    coverUrl: makeFlatCover("K"),
+    accentColor: "#F2F0EA",
+    genre: "Nu-Disco",
+    bpm: 116,
+  },
+  {
+    id: "trk-10",
+    uri: "spotify:track:semruk10",
+    title: "Derin Odak 404",
+    artist: "Karanlık Mod",
+    album: "Kodlama Seansı",
+    durationMs: 274000,
+    coverUrl: makeFlatCover("D"),
+    accentColor: "#F2F0EA",
+    genre: "Deep Focus",
+    bpm: 100,
+  },
+  {
+    id: "trk-11",
+    uri: "spotify:track:semruk11",
+    title: "İstanbul Ekspresi",
+    artist: "Anadolu Beat",
+    album: "Köprüler",
+    durationMs: 193000,
+    coverUrl: makeFlatCover("İ"),
+    accentColor: "#F2F0EA",
+    genre: "Turkish Psychedelic",
+    bpm: 114,
+  },
+  {
+    id: "trk-12",
+    uri: "spotify:track:semruk12",
+    title: "Son Sinyal",
+    artist: "Emirhan V.",
+    album: "Gece Yarısı",
+    durationMs: 231000,
+    coverUrl: makeFlatCover("S"),
+    accentColor: "#F2F0EA",
+    genre: "Alternative",
+    bpm: 130,
+  },
+];
+
+// 10 dedicated discover cards so Discover Mode always opens with 10 distinct cached covers
+export const DEMO_DISCOVER_TRACKS: Track[] = DEMO_TRACKS.slice(2, 12);
+
+export const DEMO_PLAYLISTS: Playlist[] = [
+  {
+    id: "pl-gece",
+    uri: "spotify:playlist:semrukGece",
+    title: "Gece Kodlama & Odak",
+    description: "Soloist lossless akışı için seçilmiş derin elektronik ve synthwave parçalar.",
+    owner: "Semruk",
+    coverUrl: makeFlatCover("G"),
+    accentColor: "#F2F0EA",
+    type: "playlist",
+    trackIds: ["trk-01", "trk-03", "trk-05", "trk-07", "trk-10", "trk-02"],
+  },
+  {
+    id: "pl-anadolu",
+    uri: "spotify:playlist:semrukAnadolu",
+    title: "Modern Anadolu Dalgaları",
+    description: "Saykodelik tınılar, sıcak baslar ve gece sürüşü enerjisi.",
+    owner: "Semruk",
+    coverUrl: makeFlatCover("M"),
+    accentColor: "#F2F0EA",
+    type: "playlist",
+    trackIds: ["trk-11", "trk-04", "trk-09", "trk-12", "trk-02"],
+  },
+  {
+    id: "pl-sabah",
+    uri: "spotify:playlist:semrukSabah",
+    title: "Pazar Kahvesi & Lo-Fi",
+    description: "Yumuşak piyano, vinil çıtırtısı ve sakin sabah ritimleri.",
+    owner: "Semruk Editör",
+    coverUrl: makeFlatCover("P"),
+    accentColor: "#F2F0EA",
+    type: "playlist",
+    trackIds: ["trk-06", "trk-08", "trk-03", "trk-10"],
+  },
+  {
+    id: "alb-2099",
+    uri: "spotify:album:semruk2099",
+    title: "Ankara 2099 (Albüm)",
+    description: "Alperen & Echo • 2026 Studio Master",
+    owner: "Alperen & Echo",
+    coverUrl: makeFlatCover("A"),
+    accentColor: "#F2F0EA",
+    type: "album",
+    trackIds: ["trk-02", "trk-05", "trk-07", "trk-09", "trk-12"],
+  },
+];
+
+export const INITIAL_SHORTCUTS: ShortcutItem[] = [
+  {
+    id: "sc-1",
+    kind: "playlist",
+    targetId: "pl-gece",
+    title: "Gece Kodlama & Odak",
+    subtitle: "6 parça • Çalma Listesi",
+    coverUrl: DEMO_PLAYLISTS[0].coverUrl,
+    accentColor: "#F2F0EA",
+  },
+  {
+    id: "sc-2",
+    kind: "playlist",
+    targetId: "pl-anadolu",
+    title: "Modern Anadolu Dalgaları",
+    subtitle: "5 parça • Çalma Listesi",
+    coverUrl: DEMO_PLAYLISTS[1].coverUrl,
+    accentColor: "#F2F0EA",
+  },
+  {
+    id: "sc-3",
+    kind: "track",
+    targetId: "trk-01",
+    title: "Gece Yarısı Frekansı",
+    subtitle: "Kuzey Rüzgarı • Sabit Parça",
+    coverUrl: DEMO_TRACKS[0].coverUrl,
+    accentColor: "#F2F0EA",
+  },
+];
+
+export const DEMO_ARTISTS: ArtistItem[] = [
+  {
+    id: "art-01",
+    uri: "spotify:artist:semruk01",
+    name: "Kuzey Rüzgarı",
+    imageUrl: makeFlatCover("K"),
+    genres: ["Electronic", "Synthwave"],
+  },
+  {
+    id: "art-02",
+    uri: "spotify:artist:semruk02",
+    name: "Miraç Kaya",
+    imageUrl: makeFlatCover("M"),
+    genres: ["Ambient House"],
+  },
+  {
+    id: "art-03",
+    uri: "spotify:artist:semruk03",
+    name: "Selin Derin",
+    imageUrl: makeFlatCover("S"),
+    genres: ["Melodic Techno"],
+  },
+  {
+    id: "art-04",
+    uri: "spotify:artist:semruk04",
+    name: "Anadolu Beat",
+    imageUrl: makeFlatCover("A"),
+    genres: ["Turkish Psychedelic"],
+  },
+  {
+    id: "art-05",
+    uri: "spotify:artist:semruk05",
+    name: "Deniz Aksu",
+    imageUrl: makeFlatCover("D"),
+    genres: ["Neo-Classical"],
+  },
+  {
+    id: "art-06",
+    uri: "spotify:artist:semruk06",
+    name: "Ege Lo-Fi",
+    imageUrl: makeFlatCover("E"),
+    genres: ["Lo-Fi Beats"],
+  },
+];
