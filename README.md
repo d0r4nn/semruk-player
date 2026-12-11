@@ -22,15 +22,3 @@
    -*(İsteğe bağlı)* MergenCore hesabını bağla veya atla.
 
 > **Güvenlik Notu:** Hiçbir Spotify veya Soloist anahtarı kaynak kodda yer almaz. Her kullanıcı kendi anahtarını yalnızca kendi bilgisayarındaki `AppData` klasöründe saklar.
-
-## Geliştirici: Yeni Güncelleme Yayınlama (GitHub Actions)
-1. GitHub reponuzda **Settings → Secrets and variables → Actions** altına `TAURI_SIGNING_PRIVATE_KEY` secret'ını ekleyin.
-2. `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` ve `src/services/appUpdater.ts` içindeki sürüm numarasını (ör. `1.5.1`) güncelleyin.
-3. Commit ve tag atın:
-   ```bash
-   git add .
-   git commit -m "Release v1.5.1"
-   git tag v1.5.1
-   git push origin main --tags
-   ```
-   GitHub Actions otomatik olarak Windows setup `.exe`'sini ve `latest.json` dosyasını imzalayıp yayınlayacaktır.
