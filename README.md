@@ -13,7 +13,7 @@
 - **Çift Liste Görünümü:** Klasik liste görünümü (`Mod 1`) ve 3D perspektif kapak karuseli (`Mod 2`).
 - **Otomatik Uygulama Güncelleme:** GitHub Releases üzerinden yeni sürümleri otomatik kontrol eder ve tek tıkla kurup yeniden başlatır.
 
-## Arkadaşına Göndermek ve Kullanım Rehberi
+##Kullanım Rehberi
 1. **Kurulum Dosyası:** `Semruk Player_1.5.0_x64-setup.exe` dosyasını kur.
 2. **İlk Açılış Rehberi:** Uygulama ilk açıldığında yerleşik rehber adım adım şu linklerle kurulumu gösterir:
    - [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) üzerinden ücretsiz kişisel **Client ID** al (`Redirect URI`: `http://127.0.0.1:8888/callback`).
