@@ -7,6 +7,9 @@ import {
   VolumeIcon,
 } from "@/components/ui/skiper-ui/skiper99";
 import { CoverSquare } from "@/components/ui/CoverSquare";
+import { DevicePickerPopover } from "@/components/player/DevicePickerPopover";
+import { SleepTimerPopover } from "@/components/player/SleepTimerPopover";
+import { LiquidSeekBar } from "@/components/player/LiquidSeekBar";
 import { TrackTransitionText } from "@/components/player/TrackTransitionText";
 import { formatDuration, usePlayerStore } from "@/store/usePlayerStore";
 import { cn } from "@/lib/utils";
@@ -28,6 +31,10 @@ export const NowPlayingPill: React.FC = () => {
     previewRemainingSec,
     isQueueOpen,
     settings,
+    activeLyrics,
+    spotifyLoggedIn,
+    soloistBusy,
+    startSoloistEngine,
     togglePlayPause,
     skipNext,
     skipPrev,
@@ -39,10 +46,13 @@ export const NowPlayingPill: React.FC = () => {
     toggleQueue,
     stopPreview,
     openNowPlaying,
+    openArtistByName,
   } = usePlayerStore();
 
   const [isHovered, setIsHovered] = useState(false);
   const [isInteracting, setIsInteracting] = useState(false);
+  const [devicePopoverOpen, setDevicePopoverOpen] = useState(false);
+  const [sleepPopoverOpen, setSleepPopoverOpen] = useState(false);
 
   const currentTrack = useMemo(() => {
     if (wsConnected && soloistLoggedIn && liveTrack && !previewTrackId) {
@@ -58,22 +68,11 @@ export const NowPlayingPill: React.FC = () => {
     previewTrackId,
   ]);
 
-  const isExpanded = isHovered || isInteracting;
+  const isExpanded =
+    isHovered || isInteracting || devicePopoverOpen || sleepPopoverOpen;
   const isPreviewActive = previewTrackId === currentTrack.id;
   const isEditorial = settings.theme === "editorial-luxury";
-  const progressPct = Math.min(
-    100,
-    Math.max(0, (positionMs / Math.max(1, currentTrack.durationMs)) * 100),
-  );
-
-  const handleSeekBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(
-      1,
-      Math.max(0, (e.clientX - rect.left) / rect.width),
-    );
-    seekTo(Math.round(ratio * currentTrack.durationMs));
-  };
+  const coverLayoutId = settings.reducedMotion ? undefined : "semruk-active-cover";
 
   return (
     <div className="fixed bottom-[86px] left-1/2 z-40 -translate-x-1/2">
@@ -85,7 +84,7 @@ export const NowPlayingPill: React.FC = () => {
         }}
         initial={false}
         animate={{
-          width: isExpanded ? 668 : 276,
+          width: isExpanded ? 736 : 276,
           height: isExpanded ? 66 : 46,
           borderRadius: 9999,
         }}
@@ -95,8 +94,12 @@ export const NowPlayingPill: React.FC = () => {
           damping: 28,
           mass: 0.85,
         }}
-        style={{ maxWidth: "93vw" }}
-        className="semruk-pill-glass relative flex items-center overflow-hidden px-2.5"
+        style={{
+          maxWidth: "93vw",
+          overflow:
+            devicePopoverOpen || sleepPopoverOpen ? "visible" : "hidden",
+        }}
+        className="semruk-pill-glass relative flex items-center px-2.5"
       >
         <AnimatePresence mode="wait" initial={false}>
           {!isExpanded ? (
@@ -110,12 +113,14 @@ export const NowPlayingPill: React.FC = () => {
               title="Şarkı Sözleri & Sahneyi Aç (L)"
               className="flex w-full cursor-pointer items-center gap-2.5 px-0.5"
             >
-              <CoverSquare
-                src={currentTrack.coverUrl}
-                alt={currentTrack.title}
-                size={30}
-                rounded="rounded-full"
-              />
+              <motion.div layoutId={coverLayoutId}>
+                <CoverSquare
+                  src={currentTrack.coverUrl}
+                  alt={currentTrack.title}
+                  size={30}
+                  rounded="rounded-full"
+                />
+              </motion.div>
 
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-semibold text-[var(--semruk-text)]">
@@ -151,7 +156,9 @@ export const NowPlayingPill: React.FC = () => {
                       "h-1.5 w-1.5 rounded-full",
                       wsConnected && soloistLoggedIn
                         ? "bg-[#1ED760]/75"
-                        : "bg-[var(--semruk-muted)]/45",
+                        : spotifyLoggedIn
+                          ? "bg-amber-400"
+                          : "bg-[var(--semruk-muted)]/45",
                     )}
                   />
                 )}
@@ -166,40 +173,62 @@ export const NowPlayingPill: React.FC = () => {
               transition={{ duration: 0.15 }}
               className="flex w-full items-center justify-between gap-3 px-1"
             >
-              {/* Left: Clickable Cover + Title + Artist -> Opens Now Playing Stage */}
-              <button
-                type="button"
-                onClick={openNowPlaying}
-                title="Şarkı Sözleri & Sahne (L)"
-                className="group flex w-[184px] shrink-0 cursor-pointer items-center gap-2.5 min-w-0 text-left"
-              >
-                <CoverSquare
-                  src={currentTrack.coverUrl}
-                  alt={currentTrack.title}
-                  size={42}
-                  rounded="rounded-full"
-                  className="transition-transform group-hover:scale-105"
-                />
+              {/* Left: Clickable Cover/Title -> Stage, Clickable Artist -> Artist Page */}
+              <div className="flex w-[190px] min-w-0 shrink-0 items-center gap-2.5 text-left">
+                <button
+                  type="button"
+                  onClick={openNowPlaying}
+                  title="Şarkı Sözleri & Sahne (L)"
+                  className="group shrink-0 cursor-pointer"
+                >
+                  <motion.div
+                    layoutId={coverLayoutId}
+                    className="transition-transform group-hover:scale-105"
+                  >
+                    <CoverSquare
+                      src={currentTrack.coverUrl}
+                      alt={currentTrack.title}
+                      size={42}
+                      rounded="rounded-full"
+                    />
+                  </motion.div>
+                </button>
+
                 <div className="min-w-0 flex-1">
-                  <TrackTransitionText
-                    text={currentTrack.title}
-                    className="text-[13px] group-hover:underline"
-                  />
+                  <button
+                    type="button"
+                    onClick={openNowPlaying}
+                    title="Şarkı Sözleri & Sahne (L)"
+                    className="block w-full cursor-pointer truncate text-left hover:underline"
+                  >
+                    <TrackTransitionText
+                      text={currentTrack.title}
+                      className="text-[13px]"
+                    />
+                  </button>
                   <div className="flex items-center gap-1.5">
                     {isPreviewActive && (
-                      <span className="rounded bg-[#24242B] px-1 py-0.5 text-[9px] font-medium tabular-nums text-[#1ED760]">
+                      <span className="shrink-0 rounded bg-[#24242B] px-1 py-0.5 text-[9px] font-medium tabular-nums text-[#1ED760]">
                         Önizleme{previewRemainingSec ? ` ${previewRemainingSec}s` : ""}
                       </span>
                     )}
-                    <p className="truncate text-[11px] text-[var(--semruk-muted)]">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void openArtistByName(currentTrack.artist);
+                      }}
+                      title={`${currentTrack.artist} sayfasına git`}
+                      className="block max-w-full cursor-pointer truncate text-left text-[11px] text-[var(--semruk-muted)] transition-colors hover:text-[var(--semruk-text)] hover:underline"
+                    >
                       {currentTrack.artist}
-                    </p>
+                    </button>
                   </div>
                 </div>
-              </button>
+              </div>
 
-              {/* Center: Controls + Seek Bar */}
-              <div className="flex flex-1 flex-col items-center justify-center gap-1 px-1">
+              {/* Center: Controls + Liquid Seek Bar */}
+              <div className="flex flex-1 flex-col items-center justify-center gap-0.5 px-1">
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -267,28 +296,36 @@ export const NowPlayingPill: React.FC = () => {
                   <span className="w-8 text-right text-[10px] tabular-nums text-[var(--semruk-muted)]">
                     {formatDuration(positionMs)}
                   </span>
-                  <div
-                    onClick={handleSeekBarClick}
-                    className="relative h-1.5 flex-1 cursor-pointer overflow-hidden rounded-full bg-white/15"
-                  >
-                    <div
-                      className="h-full rounded-full transition-[width] duration-150"
-                      style={{
-                        width: `${progressPct}%`,
-                        background: isEditorial
-                          ? "#F6F3EB"
-                          : "linear-gradient(90deg, rgba(var(--album-c1), 1), #F4F2EC)",
-                      }}
-                    />
-                  </div>
+                  <LiquidSeekBar
+                    compact
+                    positionMs={positionMs}
+                    durationMs={currentTrack.durationMs}
+                    onSeek={seekTo}
+                    lyrics={activeLyrics}
+                    enabled={settings.liquidSeekBar}
+                    isEditorial={isEditorial}
+                    className="flex-1"
+                  />
                   <span className="w-8 text-[10px] tabular-nums text-[var(--semruk-muted)]">
                     {formatDuration(currentTrack.durationMs)}
                   </span>
                 </div>
               </div>
 
-              {/* Right: Stop Preview + Volume + Lyrics Stage + Queue */}
+              {/* Right: Start Soloist Button (when disconnected) + Stop Preview + Volume + Lyrics + Queue */}
               <div className="flex shrink-0 items-center gap-1 pr-1">
+                {spotifyLoggedIn && !wsConnected && (
+                  <button
+                    type="button"
+                    disabled={soloistBusy}
+                    onClick={() => void startSoloistEngine()}
+                    title="Ses motoru (Soloist) bağlı değil — başlatmak için tıkla"
+                    className="cursor-pointer rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-1 text-[10px] font-semibold text-amber-200 transition-colors hover:bg-amber-400/25 disabled:opacity-50"
+                  >
+                    {soloistBusy ? "Açılıyor..." : "Sesi Başlat"}
+                  </button>
+                )}
+
                 {isPreviewActive && (
                   <button
                     type="button"
@@ -319,6 +356,17 @@ export const NowPlayingPill: React.FC = () => {
                     className="h-1 w-12 cursor-pointer accent-[#F4F2EC]"
                   />
                 </div>
+
+                <DevicePickerPopover
+                  placement="top"
+                  onOpenChange={setDevicePopoverOpen}
+                />
+
+                <SleepTimerPopover
+                  compact
+                  placement="top"
+                  onOpenChange={setSleepPopoverOpen}
+                />
 
                 <button
                   type="button"

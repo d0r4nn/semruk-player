@@ -1,6 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { ArrowLeft, Layers, List, ListPlus, Pin, Play } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowUpDown,
+  CopyCheck,
+  Download,
+  Layers,
+  List,
+  ListPlus,
+  Pin,
+  Play,
+} from "lucide-react";
+import { fetchPlaylistTracksRaw } from "@/services/spotifyApi";
 import { CoverSquare } from "@/components/ui/CoverSquare";
 import { EditorialTrackRow } from "@/components/playlist/EditorialTrackRow";
 import {
@@ -44,11 +55,50 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
     toggleLikeTrack,
     toggleShortcut,
     addToQueue,
+    spotifyLoggedIn,
+    removeDuplicatesFromPlaylist,
+    showToast,
   } = usePlayerStore();
+
+  type SortMode = "default" | "title" | "artist" | "duration";
+  const [sortMode, setSortMode] = useState<SortMode>("default");
+  const [rawEntries, setRawEntries] = useState<typeof tracks | null>(null);
+  const [rawSnapshotId, setRawSnapshotId] = useState<string | undefined>(undefined);
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
 
   useEffect(() => {
     void loadPlaylistTracks(playlist.id);
   }, [playlist.id, loadPlaylistTracks]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setRawEntries(null);
+    setRawSnapshotId(undefined);
+
+    if (
+      !spotifyLoggedIn ||
+      playlist.type !== "playlist" ||
+      playlist.id === LIKED_PLAYLIST_ID ||
+      playlist.id.startsWith("pl-")
+    ) {
+      return;
+    }
+
+    void fetchPlaylistTracksRaw(playlist.id)
+      .then((res) => {
+        if (!cancelled) {
+          setRawEntries(res.tracks);
+          setRawSnapshotId(res.snapshotId);
+        }
+      })
+      .catch(() => {
+        // ignore duplicate scan error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [playlist.id, playlist.type, spotifyLoggedIn]);
 
   const playlistTracks = useMemo(() => {
     if (playlist.id === LIKED_PLAYLIST_ID) {
@@ -100,6 +150,118 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
 
   const focusedTrack =
     playlistTracks.find((t) => t.id === focusedCardId) ?? playlistTracks[0];
+
+  const sortedTracks = useMemo(() => {
+    if (sortMode === "default") return playlistTracks;
+    const copy = [...playlistTracks];
+    if (sortMode === "title") {
+      copy.sort((a, b) => a.title.localeCompare(b.title, "tr-TR"));
+    } else if (sortMode === "artist") {
+      copy.sort((a, b) => a.artist.localeCompare(b.artist, "tr-TR"));
+    } else if (sortMode === "duration") {
+      copy.sort((a, b) => a.durationMs - b.durationMs);
+    }
+    return copy;
+  }, [playlistTracks, sortMode]);
+
+  const duplicateRemovals = useMemo(() => {
+    const source = rawEntries ?? playlistTracks;
+    const seen = new Set<string>();
+    const removals: Array<{ uri: string; position: number }> = [];
+    source.forEach((t, pos) => {
+      const primaryArtist = (t.artist.split(",")[0] ?? t.artist)
+        .trim()
+        .toLowerCase();
+      const key = `${t.title.trim().toLowerCase()}::${primaryArtist}`;
+      if (seen.has(key)) {
+        removals.push({
+          uri: t.uri || `spotify:track:${t.id}`,
+          position: pos,
+        });
+      } else {
+        seen.add(key);
+      }
+    });
+    return removals;
+  }, [rawEntries, playlistTracks]);
+
+  const handleCleanDuplicates = async () => {
+    if (duplicateRemovals.length === 0 || cleaningDuplicates) return;
+    setCleaningDuplicates(true);
+    try {
+      await removeDuplicatesFromPlaylist(
+        playlist.id,
+        duplicateRemovals,
+        rawSnapshotId,
+      );
+      const removedPos = new Set(duplicateRemovals.map((r) => r.position));
+      if (rawEntries) {
+        setRawEntries(rawEntries.filter((_, idx) => !removedPos.has(idx)));
+      }
+    } catch {
+      showToast("Tekrarlanan parçalar temizlenirken hata oluştu.");
+    } finally {
+      setCleaningDuplicates(false);
+    }
+  };
+
+  const triggerDownload = (filename: string, content: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportJson = () => {
+    const payload = {
+      title: playlist.title,
+      owner: playlist.owner,
+      exportedAt: new Date().toISOString(),
+      trackCount: sortedTracks.length,
+      tracks: sortedTracks.map((t) => ({
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        durationMs: t.durationMs,
+        uri: t.uri,
+      })),
+    };
+    const safeName = playlist.title.replace(/[\\/:*?"<>|]/g, "_");
+    triggerDownload(
+      `${safeName}.json`,
+      JSON.stringify(payload, null, 2),
+      "application/json;charset=utf-8",
+    );
+    showToast(`"${playlist.title}.json" dışa aktarıldı.`);
+  };
+
+  const handleExportCsv = () => {
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = [
+      ["Baslik", "Sanatci", "Album", "Sure", "URI"].join(","),
+      ...sortedTracks.map((t) =>
+        [
+          esc(t.title),
+          esc(t.artist),
+          esc(t.album),
+          esc(formatDuration(t.durationMs)),
+          esc(t.uri),
+        ].join(","),
+      ),
+    ];
+    const safeName = playlist.title.replace(/[\\/:*?"<>|]/g, "_");
+    triggerDownload(
+      `${safeName}.csv`,
+      `\uFEFF${rows.join("\n")}`,
+      "text/csv;charset=utf-8",
+    );
+    showToast(`"${playlist.title}.csv" dışa aktarıldı.`);
+  };
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-44 pt-5">
@@ -201,6 +363,78 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
         </div>
       </div>
 
+      {/* Akıllı Liste Stüdyosu */}
+      <div className="semruk-card flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 inline-flex items-center gap-1 text-xs font-medium text-[var(--semruk-muted)]">
+            <ArrowUpDown className="h-3.5 w-3.5" />
+            Sırala:
+          </span>
+          {(
+            [
+              ["default", "Varsayılan"],
+              ["title", "A → Z"],
+              ["artist", "Sanatçı"],
+              ["duration", "Süre"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSortMode(id)}
+              className={cn(
+                "cursor-pointer rounded-full px-2.5 py-1 text-xs transition-colors",
+                sortMode === id
+                  ? "bg-[#F4F2EC] font-semibold text-[#0E0E10]"
+                  : "text-[var(--semruk-muted)] hover:text-[var(--semruk-text)]",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {playlist.type === "playlist" && playlist.id !== LIKED_PLAYLIST_ID ? (
+            <button
+              type="button"
+              disabled={duplicateRemovals.length === 0 || cleaningDuplicates}
+              onClick={() => void handleCleanDuplicates()}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                duplicateRemovals.length > 0
+                  ? "cursor-pointer border-[#1ED760]/40 bg-[#1ED760]/12 text-[#1ED760] hover:bg-[#1ED760]/20"
+                  : "cursor-default border-[var(--semruk-border)] text-[var(--semruk-muted)] opacity-70",
+              )}
+            >
+              <CopyCheck className="h-3.5 w-3.5" />
+              {cleaningDuplicates
+                ? "Temizleniyor..."
+                : duplicateRemovals.length > 0
+                  ? `${duplicateRemovals.length} Tekrar Temizle`
+                  : "Tekrar Yok"}
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--semruk-border)] px-2.5 py-1 text-xs text-[var(--semruk-muted)] transition-colors hover:text-[var(--semruk-text)]"
+          >
+            <Download className="h-3 w-3" />
+            JSON
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--semruk-border)] px-2.5 py-1 text-xs text-[var(--semruk-muted)] transition-colors hover:text-[var(--semruk-text)]"
+          >
+            <Download className="h-3 w-3" />
+            CSV
+          </button>
+        </div>
+      </div>
+
       {isLoadingTracks && playlistTracks.length === 0 ? (
         <div className="semruk-card py-12 text-center text-sm text-[var(--semruk-muted)]">
           Spotify parçaları yükleniyor...
@@ -212,7 +446,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
           animate={{ opacity: 1, y: 0 }}
           className="semruk-card overflow-hidden"
         >
-          {playlistTracks.map((track, idx) => {
+          {sortedTracks.map((track, idx) => {
             const isCurrent = currentTrackId === track.id;
             const isLiked = likedTrackIds.includes(track.id);
             const isPinned = shortcuts.some(
@@ -221,7 +455,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
 
             return (
               <EditorialTrackRow
-                key={track.id}
+                key={`${track.id}-${idx}`}
                 track={track}
                 index={idx}
                 isCurrent={isCurrent}
@@ -232,7 +466,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                 onPlay={() =>
                   playTrack(
                     track.id,
-                    playlistTracks.slice(idx + 1).map((t) => t.id),
+                    sortedTracks.slice(idx + 1).map((t) => t.id),
                   )
                 }
                 onTogglePreview={() => togglePreviewTrack(track.id)}

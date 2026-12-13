@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import { Download, X } from "lucide-react";
 import { TitleBar } from "@/components/layout/TitleBar";
 import { FloatingNavBar } from "@/components/layout/FloatingNavBar";
 import { NowPlayingPill } from "@/components/player/NowPlayingPill";
 import { QueueDrawer } from "@/components/player/QueueDrawer";
 import { OnboardingFlow } from "@/components/onboarding/OnboardingFlow";
+import { ArtistView } from "@/components/artist/ArtistView";
+import { PulseStatsModal } from "@/components/stats/PulseStatsModal";
 import { HomePage } from "@/pages/HomePage";
 import { LibraryPage } from "@/pages/LibraryPage";
 import { DiscoverPage } from "@/pages/DiscoverPage";
@@ -18,6 +20,9 @@ import {
   downloadAndInstallUpdate,
   type AppUpdateInfo,
 } from "@/services/appUpdater";
+import { recordListeningEvent } from "@/services/listeningStats";
+import { floatingLyricsIpc } from "@/services/floatingLyricsIpc";
+import { nativeDesktopIpc } from "@/services/nativeDesktopIpc";
 import { isTauriRuntime } from "@/services/soloistBridge";
 import { usePlayerStore } from "@/store/usePlayerStore";
 
@@ -32,11 +37,20 @@ export function App() {
     currentTrackId,
     liveTrack,
     previewTrackId,
+    positionMs,
+    activeLyrics,
+    floatingLyricsOpen,
+    discordStatus,
     settings,
+    selectedArtist,
+    toastMessage,
     tickPlayback,
     syncPositionFrame,
+    tickSleepTimer,
     initSoloistOnBoot,
     initAuthOnBoot,
+    fetchLyricsForTrack,
+    setFloatingLyricsOpen,
     togglePlayPause,
     skipNext,
     skipPrev,
@@ -87,10 +101,60 @@ export function App() {
     }
   };
 
-  // Apply selected theme attribute cleanly on documentElement
+  // Apply selected theme & Windows native material attributes cleanly
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
-  }, [settings.theme]);
+    document.documentElement.setAttribute(
+      "data-material",
+      settings.windowMaterial,
+    );
+  }, [settings.theme, settings.windowMaterial]);
+
+  // Sync active track metadata + playing status to Windows SMTC
+  useEffect(() => {
+    if (!isTauriRuntime() || !activeTrack) return;
+    void nativeDesktopIpc.updateSmtcMetadata({
+      title: activeTrack.title,
+      artist: activeTrack.artist,
+      album: activeTrack.album,
+      coverUrl: activeTrack.coverUrl,
+      isPlaying,
+    });
+  }, [
+    activeTrack?.id,
+    activeTrack?.title,
+    activeTrack?.artist,
+    activeTrack?.album,
+    activeTrack?.coverUrl,
+    isPlaying,
+  ]);
+
+  // Sync Discord Rich Presence cleanly (debounced on track/play/seek changes)
+  useEffect(() => {
+    if (!isTauriRuntime() || !activeTrack || !discordStatus?.enabled) return;
+    const t = setTimeout(() => {
+      void nativeDesktopIpc.updateDiscordPresence({
+        title: activeTrack.title,
+        artist: activeTrack.artist,
+        album: activeTrack.album,
+        coverUrl: activeTrack.coverUrl,
+        isPlaying,
+        positionMs: usePlayerStore.getState().positionMs,
+        durationMs: activeTrack.durationMs,
+      });
+    }, 450);
+    return () => clearTimeout(t);
+  }, [
+    discordStatus?.enabled,
+    discordStatus?.client_id,
+    activeTrack?.id,
+    activeTrack?.title,
+    activeTrack?.artist,
+    activeTrack?.album,
+    activeTrack?.coverUrl,
+    activeTrack?.durationMs,
+    isPlaying,
+  ]);
 
   // Initialize Soloist engine & Auth (MergenCore + Spotify PKCE) on boot
   useEffect(() => {
@@ -98,29 +162,86 @@ export function App() {
     void initSoloistOnBoot();
   }, [initAuthOnBoot, initSoloistOnBoot]);
 
-  // Listen to System Tray & Global Hardware Media Key events from Rust
+  // Listen to System Tray, Global Hardware Media Key & Floating Lyrics State events
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    let unlisten: (() => void) | null = null;
+    let unlistenMedia: (() => void) | null = null;
+    let unlistenFloating: (() => void) | null = null;
     let cancelled = false;
 
-    void import("@tauri-apps/api/event").then(({ listen }) =>
-      listen<string>("semruk://media-action", (event) => {
+    void import("@tauri-apps/api/event").then(({ listen }) => {
+      void listen<string>("semruk://media-action", (event) => {
         const store = usePlayerStore.getState();
         if (event.payload === "toggle_play") store.togglePlayPause();
         else if (event.payload === "skip_next") store.skipNext();
         else if (event.payload === "skip_prev") store.skipPrev();
       }).then((fn) => {
         if (cancelled) fn();
-        else unlisten = fn;
-      }),
-    );
+        else unlistenMedia = fn;
+      });
+
+      void listen<boolean>("semruk://floating-lyrics-state", (event) => {
+        setFloatingLyricsOpen(Boolean(event.payload));
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlistenFloating = fn;
+      });
+    });
 
     return () => {
       cancelled = true;
-      unlisten?.();
+      unlistenMedia?.();
+      unlistenFloating?.();
     };
-  }, []);
+  }, [setFloatingLyricsOpen]);
+
+  // Fetch lyrics automatically when floating overlay is open on any page
+  useEffect(() => {
+    if (!floatingLyricsOpen || !activeTrack) return;
+    if (activeLyrics?.trackId === activeTrack.id) return;
+    void fetchLyricsForTrack(activeTrack, false);
+  }, [floatingLyricsOpen, activeTrack, activeLyrics?.trackId, fetchLyricsForTrack]);
+
+  // Broadcast live active lyric line to the Always-on-Top Floating Lyrics Window
+  const floatingSyncKey = useMemo(() => {
+    if (!floatingLyricsOpen || !activeTrack) return "";
+    const isSynced =
+      activeLyrics?.syncType === "syllable" || activeLyrics?.syncType === "line";
+    let curr = `♪ ${activeTrack.title}`;
+    let next = activeTrack.artist;
+    if (isSynced && activeLyrics && activeLyrics.lines.length > 0) {
+      const lead = positionMs + 130;
+      let idx = -1;
+      for (let i = 0; i < activeLyrics.lines.length; i++) {
+        if (lead >= activeLyrics.lines[i].startMs) idx = i;
+        else break;
+      }
+      if (idx >= 0) {
+        curr = activeLyrics.lines[idx].text || "♪";
+        next = activeLyrics.lines[idx + 1]?.text || "";
+      } else {
+        curr = activeLyrics.lines[0].text || curr;
+        next = activeLyrics.lines[1]?.text || "";
+      }
+    }
+    return JSON.stringify({
+      title: activeTrack.title,
+      artist: activeTrack.artist,
+      currentLine: curr,
+      nextLine: next,
+      isPlaying,
+      accentRgb: palette.primary,
+    });
+  }, [floatingLyricsOpen, activeTrack, activeLyrics, positionMs, isPlaying, palette.primary]);
+
+  useEffect(() => {
+    if (!floatingSyncKey) return;
+    try {
+      void floatingLyricsIpc.broadcastSync(JSON.parse(floatingSyncKey));
+    } catch {
+      // ignore
+    }
+  }, [floatingSyncKey]);
 
   // Global keyboard shortcuts (ignored inside inputs/modals)
   useEffect(() => {
@@ -209,6 +330,25 @@ export function App() {
     return () => clearInterval(id);
   }, [isPlaying, wsConnected, soloistLoggedIn, tickPlayback, syncPositionFrame]);
 
+  // 1-second sleep timer ticker (with 10s smooth fade-out)
+  useEffect(() => {
+    const id = setInterval(() => {
+      tickSleepTimer();
+    }, 1000);
+    return () => clearInterval(id);
+  }, [tickSleepTimer]);
+
+  // Record a listening event after 15 seconds of continuous playback on the active track
+  useEffect(() => {
+    if (!isPlaying || !activeTrack) return;
+    const trackSnapshot = activeTrack;
+    const timer = setTimeout(() => {
+      recordListeningEvent(trackSnapshot);
+    }, 15_000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTrack?.id, isPlaying]);
+
   const themeVars = {
     "--album-c1": palette.primary,
     "--album-c2": palette.secondary,
@@ -216,17 +356,20 @@ export function App() {
   } as CSSProperties;
 
   const isEditorial = settings.theme === "editorial-luxury";
+  const isFullBleedStage =
+    activePage === "now-playing" || Boolean(selectedArtist);
 
   return (
-    <div
-      style={themeVars}
-      className={cn(
-        "relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--semruk-bg)] text-[var(--semruk-text)] transition-colors duration-300",
-        settings.reducedMotion && "reduced-motion",
-      )}
-    >
+    <LayoutGroup>
+      <div
+        style={themeVars}
+        className={cn(
+          "relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--semruk-bg)] text-[var(--semruk-text)] transition-colors duration-300",
+          settings.reducedMotion && "reduced-motion",
+        )}
+      >
       {/* Subtle Top Album-Art Ambient Glow across non-stage pages */}
-      {settings.dynamicAmbientBackdrop && activePage !== "now-playing" && (
+      {settings.dynamicAmbientBackdrop && !isFullBleedStage && (
         <div
           aria-hidden="true"
           className="pointer-events-none fixed inset-x-0 top-10 z-0 h-[420px] transition-all duration-1000"
@@ -279,29 +422,55 @@ export function App() {
       {/* Guided 4-Step Onboarding Overlay (shown on first run) */}
       <OnboardingFlow />
 
+      {/* Semruk Nabız Personal Listening Stats Modal */}
+      <PulseStatsModal />
+
+      {/* Transient Feedback Toast */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.16 }}
+            className="semruk-pill-glass pointer-events-none fixed left-1/2 top-13 z-50 -translate-x-1/2 rounded-full px-4 py-1.5 text-xs font-medium text-[var(--semruk-text)] shadow-lg"
+          >
+            {toastMessage}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Scrollable Page Content */}
       <main
         className={cn(
           "relative z-10 flex-1 overflow-x-hidden",
-          activePage === "now-playing"
-            ? "overflow-hidden px-0"
-            : "overflow-y-auto px-6",
+          isFullBleedStage ? "overflow-hidden px-0" : "overflow-y-auto px-6",
         )}
       >
         <AnimatePresence mode="wait">
           <motion.div
-            key={activePage}
+            key={
+              selectedArtist && activePage !== "now-playing"
+                ? `artist-${selectedArtist.artist.id}`
+                : activePage
+            }
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16, ease: "easeOut" }}
-            className={activePage === "now-playing" ? "h-full" : undefined}
+            className={isFullBleedStage ? "h-full" : undefined}
           >
-            {activePage === "home" && <HomePage />}
-            {activePage === "library" && <LibraryPage />}
-            {activePage === "discover" && <DiscoverPage />}
-            {activePage === "now-playing" && <NowPlayingPage />}
-            {activePage === "settings" && <SettingsPage />}
+            {selectedArtist && activePage !== "now-playing" ? (
+              <ArtistView />
+            ) : (
+              <>
+                {activePage === "home" && <HomePage />}
+                {activePage === "library" && <LibraryPage />}
+                {activePage === "discover" && <DiscoverPage />}
+                {activePage === "now-playing" && <NowPlayingPage />}
+                {activePage === "settings" && <SettingsPage />}
+              </>
+            )}
           </motion.div>
         </AnimatePresence>
       </main>
@@ -314,7 +483,8 @@ export function App() {
 
       {/* Floating Dock Navigation Bar (@magicui/dock) */}
       <FloatingNavBar />
-    </div>
+      </div>
+    </LayoutGroup>
   );
 }
 

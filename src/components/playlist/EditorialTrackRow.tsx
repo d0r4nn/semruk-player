@@ -1,6 +1,6 @@
 import React from "react";
 import { motion } from "framer-motion";
-import { Heart, ListPlus, Mic2, Pin } from "lucide-react";
+import { Heart, ListPlus, Mic2, Pin, Radio } from "lucide-react";
 import { CoverSquare } from "@/components/ui/CoverSquare";
 import { MusicToggleButton } from "@/components/ui/skiper-ui/skiper25";
 import { formatDuration, usePlayerStore } from "@/store/usePlayerStore";
@@ -37,6 +37,8 @@ export const EditorialTrackRow: React.FC<EditorialTrackRowProps> = ({
   onAddToQueue,
 }) => {
   const openNowPlaying = usePlayerStore((s) => s.openNowPlaying);
+  const openArtistByName = usePlayerStore((s) => s.openArtistByName);
+  const startTrackRadio = usePlayerStore((s) => s.startTrackRadio);
 
   return (
     <div
@@ -94,7 +96,17 @@ export const EditorialTrackRow: React.FC<EditorialTrackRowProps> = ({
         <p className="truncate text-sm font-medium text-[var(--semruk-text)]">
           {track.title}
         </p>
-        <p className="truncate text-xs text-[var(--semruk-muted)]">{track.artist}</p>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void openArtistByName(track.artist);
+          }}
+          title={`${track.artist} sayfasına git`}
+          className="block max-w-full cursor-pointer truncate text-left text-xs text-[var(--semruk-muted)] transition-colors hover:text-[var(--semruk-text)] hover:underline"
+        >
+          {track.artist}
+        </button>
       </div>
 
       <span className="hidden md:block w-44 shrink-0 truncate text-xs text-[var(--semruk-muted)]">
@@ -149,6 +161,15 @@ export const EditorialTrackRow: React.FC<EditorialTrackRowProps> = ({
           )}
         >
           <Pin className={cn("h-3.5 w-3.5", isPinned && "fill-current")} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void startTrackRadio(track)}
+          title="Bu parçadan radyo başlat"
+          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--semruk-muted)] opacity-0 transition-colors hover:bg-white/10 hover:text-[var(--semruk-text)] group-hover:opacity-100 group-focus-within:opacity-100"
+        >
+          <Radio className="h-3.5 w-3.5" />
         </button>
 
         <button

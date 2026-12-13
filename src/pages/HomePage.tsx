@@ -1,21 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   ChevronLeft,
   ChevronRight,
+  Clock3,
   Disc3,
+  ExternalLink,
+  Loader2,
   Mic2,
   Pause,
   Play,
+  Radio,
   Search,
   Sparkles,
   X,
 } from "lucide-react";
 import { CoverSquare } from "@/components/ui/CoverSquare";
+import { SemrukLogo } from "@/components/ui/SemrukLogo";
 import { EditorialTrackRow } from "@/components/playlist/EditorialTrackRow";
 import { MusicToggleButton } from "@/components/ui/skiper-ui/skiper25";
 import { useAlbumPalette } from "@/lib/coverColor";
 import { cn } from "@/lib/utils";
+import { isTauriRuntime } from "@/services/soloistBridge";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Playlist, Track } from "@/types/music";
 
@@ -106,7 +112,6 @@ export const HomePage: React.FC = () => {
     shortcuts,
     wsConnected,
     soloistLoggedIn,
-    soloistStatus,
     spotifyLoggedIn,
     spotifyUser,
     searchResults,
@@ -125,10 +130,107 @@ export const HomePage: React.FC = () => {
     openPlaylist,
     openNowPlaying,
     setActivePage,
+    releaseRadar,
+    openArtist,
+    openRadarRelease,
+    togglePulseModal,
   } = usePlayerStore();
 
   const [query, setQuery] = useState("");
+  const [appVersion, setAppVersion] = useState("1.5.5");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("semruk_recent_searches_v1");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === "string").slice(0, 5)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const isEditorial = settings.theme === "editorial-luxury";
+
+  const saveRecentSearch = (term: string) => {
+    const clean = term.trim();
+    if (clean.length < 2) return;
+    setRecentSearches((prev) => {
+      const next = [
+        clean,
+        ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase()),
+      ].slice(0, 5);
+      try {
+        localStorage.setItem("semruk_recent_searches_v1", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      const insideInput =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        el?.isContentEditable;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchFocused(true);
+      } else if (!insideInput && e.key === "/") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchFocused(true);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!searchFocused) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
+        setSearchFocused(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [searchFocused]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void import("@tauri-apps/api/app")
+      .then(({ getVersion }) => getVersion())
+      .then((ver) => setAppVersion(ver))
+      .catch(() => {});
+  }, []);
+
+  const openGithubRepo = async () => {
+    const url = "https://github.com/d0r4nn/semruk-player";
+    if (isTauriRuntime()) {
+      try {
+        const { openUrl } = await import("@tauri-apps/plugin-opener");
+        await openUrl(url);
+        return;
+      } catch {
+        // fall back to window.open
+      }
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
 
   useEffect(() => {
     const q = query.trim();
@@ -138,6 +240,7 @@ export const HomePage: React.FC = () => {
     }
     if (!spotifyLoggedIn) return;
     const t = setTimeout(() => {
+      saveRecentSearch(q);
       void searchCatalog(q);
     }, 340);
     return () => clearTimeout(t);
@@ -276,7 +379,7 @@ export const HomePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActivePage("settings")}
-                className="semruk-card semruk-card-hover inline-flex cursor-pointer items-center gap-1.5 !rounded-full px-3 py-1 text-[11px] text-[var(--semruk-muted)] hover:text-[var(--semruk-text)]"
+                className="semruk-card semruk-card-hover inline-flex cursor-pointer items-center gap-1.5 !rounded-full px-3 py-1 text-[11px] font-medium text-[var(--semruk-muted)] hover:text-[var(--semruk-text)]"
               >
                 <span
                   className={
@@ -285,11 +388,18 @@ export const HomePage: React.FC = () => {
                       : "h-1.5 w-1.5 rounded-full bg-amber-400"
                   }
                 />
-                {soloistLoggedIn
-                  ? `${soloistStatus?.device_name ?? "Soloist"} Bağlı`
-                  : "Connect Eşleştirmesi Bekleniyor"}
+                {soloistLoggedIn ? "Soloist Active" : "Connect Bekleniyor"}
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => togglePulseModal(true)}
+              className="semruk-card semruk-card-hover inline-flex cursor-pointer items-center gap-1.5 !rounded-full px-3 py-1 text-[11px] font-medium text-[var(--semruk-muted)] hover:text-[var(--semruk-text)]"
+            >
+              <Clock3 className="h-3.5 w-3.5 text-[#1ED760]" />
+              Stats
+            </button>
           </div>
           <p className="mt-0.5 text-[13px] text-[var(--semruk-muted)]">
             {spotifyLoggedIn
@@ -298,20 +408,162 @@ export const HomePage: React.FC = () => {
           </p>
         </div>
 
-        <div className="relative w-full sm:w-80">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--semruk-muted)]" />
+        <div
+          ref={searchContainerRef}
+          className={cn(
+            "relative z-30 w-full transition-all duration-200",
+            searchFocused || query.trim() ? "sm:w-96" : "sm:w-80",
+          )}
+        >
+          {searchLoading ? (
+            <Loader2 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[#1ED760]" />
+          ) : (
+            <Search
+              className={cn(
+                "pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 transition-colors",
+                searchFocused
+                  ? "text-[var(--semruk-text)]"
+                  : "text-[var(--semruk-muted)]",
+              )}
+            />
+          )}
           <input
+            ref={searchInputRef}
             type="text"
             value={query}
+            onFocus={() => setSearchFocused(true)}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setQuery("");
+                setSearchFocused(false);
+                searchInputRef.current?.blur();
+              } else if (e.key === "Enter" && query.trim()) {
+                saveRecentSearch(query);
+                setSearchFocused(false);
+              }
+            }}
             placeholder={
               spotifyLoggedIn
                 ? "Spotify'da şarkı, sanatçı veya liste ara..."
                 : "Şarkı, sanatçı veya liste ara..."
             }
             aria-label="Şarkı, sanatçı veya liste ara"
-            className="semruk-card h-10 w-full !rounded-full pl-10 pr-9 text-sm text-[var(--semruk-text)] placeholder:text-[var(--semruk-muted)] transition-colors focus:border-[var(--semruk-border-hover)] focus:outline-none"
+            className={cn(
+              "semruk-card h-10 w-full !rounded-full pl-10 text-sm text-[var(--semruk-text)] placeholder:text-[var(--semruk-muted)] transition-all duration-200 focus:outline-none",
+              query ? "pr-9" : "pr-16",
+              searchFocused
+                ? "border-[#F4F2EC]/45 shadow-[0_0_0_3px_rgba(244,242,236,0.06)]"
+                : "focus:border-[var(--semruk-border-hover)]",
+            )}
           />
+          {!query && !searchFocused && (
+            <kbd className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded-md border border-[var(--semruk-border)] bg-[var(--semruk-bg)]/70 px-1.5 py-0.5 font-mono text-[10px] text-[var(--semruk-muted)]">
+              Ctrl K
+            </kbd>
+          )}
+
+          <AnimatePresence>
+            {searchFocused && !query.trim() && (
+              <motion.div
+                initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                transition={{ duration: 0.16, ease: "easeOut" }}
+                className="absolute left-0 right-0 top-full mt-2 space-y-3 rounded-2xl border border-[var(--semruk-border)] bg-[var(--semruk-bg)]/96 p-3.5 shadow-2xl backdrop-blur-xl"
+              >
+                {recentSearches.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--semruk-muted)]">
+                        Son Aramalar
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecentSearches([]);
+                          try {
+                            localStorage.removeItem("semruk_recent_searches_v1");
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        className="cursor-pointer text-[10px] text-[var(--semruk-muted)] hover:text-[var(--semruk-text)]"
+                      >
+                        Temizle
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recentSearches.map((term) => (
+                        <button
+                          key={term}
+                          type="button"
+                          onClick={() => {
+                            setQuery(term);
+                            setSearchFocused(false);
+                          }}
+                          className="cursor-pointer rounded-full border border-[var(--semruk-border)] bg-[var(--semruk-surface)] px-2.5 py-1 text-xs text-[var(--semruk-text)] transition-colors hover:border-[var(--semruk-border-hover)]"
+                        >
+                          {term}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {topArtists.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="block px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--semruk-muted)]">
+                      Sanatçılar
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {topArtists.slice(0, 6).map((artist) => (
+                        <button
+                          key={artist.id}
+                          type="button"
+                          onClick={() => {
+                            setSearchFocused(false);
+                            void openArtist(artist);
+                          }}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--semruk-border)] bg-[var(--semruk-surface)] py-1 pl-1.5 pr-2.5 text-xs text-[var(--semruk-text)] transition-colors hover:border-[var(--semruk-border-hover)]"
+                        >
+                          <img
+                            src={artist.imageUrl}
+                            alt=""
+                            className="h-4 w-4 rounded-full object-cover"
+                          />
+                          <span>{artist.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {userOnlyPlaylists.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="block px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--semruk-muted)]">
+                      Hızlı Listeler
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {userOnlyPlaylists.slice(0, 4).map((pl) => (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => {
+                            setSearchFocused(false);
+                            openPlaylist(pl.id);
+                          }}
+                          className="cursor-pointer rounded-full border border-[var(--semruk-border)] bg-[var(--semruk-surface)] px-2.5 py-1 text-xs text-[var(--semruk-muted)] transition-colors hover:border-[var(--semruk-border-hover)] hover:text-[var(--semruk-text)]"
+                        >
+                          {pl.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
           {query && (
             <button
               type="button"
@@ -574,10 +826,17 @@ export const HomePage: React.FC = () => {
               subtitle="Son 4 haftada en çok dinlediklerin — tıkla ve en popülerlerini başlat"
             >
               {topArtists.map((artist) => (
-                <button
+                <div
                   key={artist.id}
-                  type="button"
-                  onClick={() => void playArtistTopTracks(artist)}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void openArtist(artist)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void openArtist(artist);
+                    }
+                  }}
                   className="semruk-card semruk-card-hover group flex w-[144px] shrink-0 cursor-pointer flex-col items-center p-3.5 text-center"
                 >
                   <div
@@ -593,9 +852,18 @@ export const HomePage: React.FC = () => {
                       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />
                     <div className="absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition-opacity group-hover:opacity-100">
-                      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#F4F2EC] text-[#08080B]">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void playArtistTopTracks(artist);
+                        }}
+                        title={`${artist.name} popülerlerini çal`}
+                        aria-label={`${artist.name} popülerlerini çal`}
+                        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#F4F2EC] text-[#08080B] transition-transform hover:scale-105"
+                      >
                         <Play className="h-4 w-4 translate-x-[0.5px] fill-current" />
-                      </span>
+                      </button>
                     </div>
                   </div>
                   <p className="mt-3 w-full truncate text-[13px] font-semibold text-[var(--semruk-text)]">
@@ -604,6 +872,54 @@ export const HomePage: React.FC = () => {
                   <p className="mt-0.5 w-full truncate text-[11px] text-[var(--semruk-muted)]">
                     {artist.genres[0] || "Sanatçı"}
                   </p>
+                </div>
+              ))}
+            </HorizontalShelf>
+          )}
+
+          {/* Module 2A+: Yeni Çıkanlar Radarı+ */}
+          {releaseRadar.length > 0 && (
+            <HorizontalShelf
+              title="Yeni Çıkanlar Radarı+"
+              subtitle="En çok dinlediğin sanatçılardan en güncel albüm ve tekliler"
+              action={
+                <span className="inline-flex items-center gap-1 text-xs text-[var(--semruk-muted)]">
+                  <Radio className="h-3.5 w-3.5 text-[#1ED760]" />
+                  {releaseRadar.length} yayın
+                </span>
+              }
+            >
+              {releaseRadar.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => openRadarRelease(item)}
+                  className="semruk-card semruk-card-hover group w-[166px] shrink-0 cursor-pointer p-3 text-left"
+                >
+                  <div className="relative overflow-hidden rounded-[var(--semruk-radius-sm)]">
+                    <img
+                      src={item.coverUrl}
+                      alt={item.name}
+                      loading="lazy"
+                      className="aspect-square w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                    />
+                    <span className="absolute left-2 top-2 rounded-full border border-white/15 bg-black/75 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[#F4F2EC] backdrop-blur-md">
+                      {item.albumType === "album" ? "Albüm" : "Tekli"}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 min-w-0">
+                    <p className="truncate text-[13.5px] font-semibold text-[var(--semruk-text)]">
+                      {item.name}
+                    </p>
+                    <p className="mt-0.5 truncate text-xs text-[var(--semruk-muted)]">
+                      {item.artistName}
+                    </p>
+                    {item.releaseDate ? (
+                      <p className="mt-0.5 truncate text-[10px] tabular-nums text-[var(--semruk-muted)]/80">
+                        {item.releaseDate}
+                      </p>
+                    ) : null}
+                  </div>
                 </button>
               ))}
             </HorizontalShelf>
@@ -740,6 +1056,35 @@ export const HomePage: React.FC = () => {
           </section>
         </>
       )}
+
+      {/* Editorial Footer: App Version + GitHub Link */}
+      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--semruk-border)] pt-6 text-xs text-[var(--semruk-muted)]">
+        <div className="flex items-center gap-2.5">
+          <SemrukLogo className="h-5 w-5 shrink-0" />
+          <span className="font-semibold text-[var(--semruk-text)]">
+            Semruk Player
+          </span>
+          <span className="rounded-full border border-[var(--semruk-border)] bg-[var(--semruk-surface)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--semruk-muted)]">
+            v{appVersion}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void openGithubRepo()}
+          className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--semruk-border)] bg-[var(--semruk-surface)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--semruk-text)] transition-colors hover:border-[var(--semruk-border-hover)]"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            className="h-3.5 w-3.5 fill-current"
+          >
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.93c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.27 5.68.41.36.79 1.06.79 2.14v3.17c0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+          </svg>
+          <span>github.com/d0r4nn/semruk-player</span>
+          <ExternalLink className="h-3 w-3 opacity-70" />
+        </button>
+      </footer>
     </div>
   );
 };

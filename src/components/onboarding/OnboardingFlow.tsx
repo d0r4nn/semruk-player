@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { mountButton } from "@/lib/mergencore/mergencore-auth.js";
+import { SemrukLogo } from "@/components/ui/SemrukLogo";
 import { isTauriRuntime } from "@/services/soloistBridge";
 import { SPOTIFY_REDIRECT_URI } from "@/services/spotifyAuth";
 import { usePlayerStore } from "@/store/usePlayerStore";
@@ -194,18 +195,21 @@ export const OnboardingFlow: React.FC = () => {
       >
         {/* Top Progress Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--semruk-border)] pb-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex h-5 items-center rounded-full border border-[var(--semruk-border)] bg-[var(--semruk-bg)] px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--semruk-muted)]">
-                Adım {step + 1} / 4 • {STEP_META[step].label}
-              </span>
-              <span className="text-[11px] font-medium text-[var(--semruk-muted)]">
-                Semruk Player v1.5
-              </span>
+          <div className="flex items-center gap-3.5">
+            <SemrukLogo className="h-10 w-10 shrink-0" />
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-5 items-center rounded-full border border-[var(--semruk-border)] bg-[var(--semruk-bg)] px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--semruk-muted)]">
+                  Adım {step + 1} / 4 • {STEP_META[step].label}
+                </span>
+                <span className="text-[11px] font-medium text-[var(--semruk-muted)]">
+                  Semruk Player v1.5
+                </span>
+              </div>
+              <h2 className="mt-1.5 text-xl font-bold tracking-[-0.025em] text-[var(--semruk-text)] sm:text-[22px]">
+                {STEP_META[step].title}
+              </h2>
             </div>
-            <h2 className="mt-1.5 text-xl font-bold tracking-[-0.025em] text-[var(--semruk-text)] sm:text-[22px]">
-              {STEP_META[step].title}
-            </h2>
           </div>
 
           {/* Interactive Stepper Pills */}

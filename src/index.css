@@ -64,6 +64,27 @@
   --semruk-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
 }
 
+:root[data-material="mica"] {
+  --semruk-bg: rgba(8, 8, 12, 0.44);
+  --semruk-surface: rgba(18, 18, 25, 0.56);
+  --semruk-surface-2: rgba(26, 26, 36, 0.62);
+}
+
+:root[data-material="acrylic"] {
+  --semruk-bg: rgba(8, 8, 12, 0.30);
+  --semruk-surface: rgba(18, 18, 25, 0.48);
+  --semruk-surface-2: rgba(26, 26, 36, 0.54);
+}
+
+:root[data-material="mica"] html,
+:root[data-material="mica"] body,
+:root[data-material="mica"] #root,
+:root[data-material="acrylic"] html,
+:root[data-material="acrylic"] body,
+:root[data-material="acrylic"] #root {
+  background-color: transparent !important;
+}
+
 * {
   box-sizing: border-box;
   border-color: var(--semruk-border);
@@ -155,13 +176,32 @@ body,
   animation: semruk-mesh-drift 22s ease-in-out infinite;
 }
 
+@keyframes semruk-spin-vinyl {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.semruk-vinyl-disc {
+  animation: semruk-spin-vinyl 4.2s linear infinite;
+}
+
+.semruk-vinyl-paused {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .semruk-mesh-orb {
+  .semruk-mesh-orb,
+  .semruk-vinyl-disc {
     animation: none;
   }
 }
 
-.reduced-motion .semruk-mesh-orb {
+.reduced-motion .semruk-mesh-orb,
+.reduced-motion .semruk-vinyl-disc {
   animation: none;
 }
 

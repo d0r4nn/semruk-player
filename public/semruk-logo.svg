@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <linearGradient id="oqBase" x1="16" y1="16" x2="104" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A2033" />
+      <stop offset="100%" stop-color="#0B0E17" />
+    </linearGradient>
+    <linearGradient id="oqStroke" x1="20" y1="20" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.28)" />
+      <stop offset="50%" stop-color="rgba(255,255,255,0.08)" />
+      <stop offset="100%" stop-color="rgba(255,107,74,0.22)" />
+    </linearGradient>
+    <linearGradient id="oqQuill" x1="34" y1="22" x2="86" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="65%" stop-color="#E2E8F0" />
+      <stop offset="100%" stop-color="#94A3B8" />
+    </linearGradient>
+    <radialGradient id="oqCoral" cx="0.35" cy="0.35" r="0.7">
+      <stop offset="0%" stop-color="#FF9A7B" />
+      <stop offset="55%" stop-color="#FF6B4A" />
+      <stop offset="100%" stop-color="#D94426" />
+    </radialGradient>
+  </defs>
+  <circle cx="60" cy="60" r="46" fill="url(#oqBase)" stroke="url(#oqStroke)" stroke-width="2" />
+  <path d="M77 25C57 23 39 34 39 49C39 62 54 63 63 67C71 70 72 79 62 84C52 89 39 87 33 83C41 94 60 99 75 91C87 84 89 69 78 60C69 53 54 53 51 45C48 37 59 31 72 32L67 28L77 25Z" fill="url(#oqQuill)" />
+  <path d="M75 26L65 34" stroke="#0B0E17" stroke-width="1.8" stroke-linecap="round" />
+  <circle cx="77" cy="41" r="5.5" fill="url(#oqCoral)" />
+</svg>

@@ -441,6 +441,22 @@ async fn perform_update(
     })
 }
 
+fn read_tail_log(log_path: &Path) -> String {
+    let Ok(raw) = fs::read_to_string(log_path) else {
+        return String::new();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() > 260 {
+        chars[chars.len() - 260..].iter().collect()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 async fn spawn_and_discover_ws(
     app: &AppHandle,
     state: &SoloistManager,
@@ -455,14 +471,30 @@ async fn spawn_and_discover_ws(
 
     let addr_file = data_dir.join("ws.addr");
     let port_file = data_dir.join("ws.port");
+    let lock_file = data_dir.join(".lock");
+    let pid_file = data_dir.join("soloist.pid");
+    let log_file = data_dir.join("soloist.log");
+
     let _ = fs::remove_file(&addr_file);
     let _ = fs::remove_file(&port_file);
+    let _ = fs::remove_file(&lock_file);
+    let _ = fs::remove_file(&pid_file);
 
     let device_name = if cfg.device_name.trim().is_empty() {
         "Semruk Player"
     } else {
         cfg.device_name.trim()
     };
+
+    let stdout_cfg = fs::File::create(&log_file)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    let stderr_cfg = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_file)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
 
     let mut child = create_hidden_command(exe)
         .arg("--device-name")
@@ -473,21 +505,24 @@ async fn spawn_and_discover_ws(
         .arg(&data_dir)
         .arg("--cache-dir")
         .arg(&cache_dir)
+        .arg("--initial-volume")
+        .arg("75")
         .arg("--ws")
         .arg("127.0.0.1:0")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg)
         .spawn()
         .map_err(|e| format!("soloist.exe başlatılamadı: {e}"))?;
 
     let pid = child.id();
 
-    // Poll up to 8 seconds for ws.addr and ws.port while watching for early exit
+    // Poll up to 18 seconds for ws.port (and optional ws.addr) while watching for early exit
     let mut discovered_ws: Option<String> = None;
-    for _ in 0..53 {
+    for _ in 0..120 {
         if let Ok(Some(status)) = child.try_wait() {
             let code = status.code();
+            let log_tail = read_tail_log(&log_file);
             if let Ok(mut rt) = state.runtime.lock() {
                 rt.child = None;
                 rt.ws_url = None;
@@ -497,9 +532,14 @@ async fn spawn_and_discover_ws(
                     rt.last_error = Some("EXPIRED_10".to_string());
                 } else {
                     rt.last_error = Some(format!(
-                        "Soloist başlatılırken kapandı (kod: {}). API Key veya ağ bağlantını kontrol et.",
+                        "Soloist başlatılırken kapandı (kod: {}). {}",
                         code.map(|c| c.to_string())
-                            .unwrap_or_else(|| "bilinmiyor".to_string())
+                            .unwrap_or_else(|| "bilinmiyor".to_string()),
+                        if log_tail.is_empty() {
+                            "API Key veya ağ bağlantını kontrol et.".to_string()
+                        } else {
+                            log_tail.clone()
+                        }
                     ));
                 }
             }
@@ -507,18 +547,25 @@ async fn spawn_and_discover_ws(
                 return Err("EXPIRED_10".to_string());
             }
             return Err(format!(
-                "Soloist başlatılırken kapandı (çıkış kodu: {}). API anahtarını kontrol et.",
+                "Soloist başlatılırken kapandı (kod: {}). {}",
                 code.map(|c| c.to_string())
-                    .unwrap_or_else(|| "bilinmiyor".to_string())
+                    .unwrap_or_else(|| "bilinmiyor".to_string()),
+                if log_tail.is_empty() {
+                    "API anahtarını kontrol et.".to_string()
+                } else {
+                    log_tail
+                }
             ));
         }
 
-        if let (Ok(addr_raw), Ok(port_raw)) =
-            (fs::read_to_string(&addr_file), fs::read_to_string(&port_file))
-        {
-            let addr = addr_raw.trim();
+        if let Ok(port_raw) = fs::read_to_string(&port_file) {
             let port = port_raw.trim();
-            if !addr.is_empty() && !port.is_empty() && port != "0" {
+            if !port.is_empty() && port != "0" && port.chars().all(|c| c.is_ascii_digit()) {
+                let addr = fs::read_to_string(&addr_file)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "127.0.0.1".to_string());
                 discovered_ws = Some(format!("ws://{addr}:{port}"));
                 break;
             }
@@ -541,11 +588,19 @@ async fn spawn_and_discover_ws(
     } else {
         let _ = child.kill();
         let _ = child.wait();
+        let log_tail = read_tail_log(&log_file);
         if let Ok(mut rt) = state.runtime.lock() {
-            rt.last_error =
-                Some("Soloist yerel WebSocket portunu zamanında açamadı.".to_string());
+            rt.last_error = Some(if log_tail.is_empty() {
+                "Soloist yerel WebSocket portunu zamanında açamadı.".to_string()
+            } else {
+                format!("WebSocket zaman aşımı: {log_tail}")
+            });
         }
-        return Err("Soloist yerel WebSocket portunu açamadı (zaman aşımı).".to_string());
+        return Err(if log_tail.is_empty() {
+            "Soloist yerel WebSocket portunu açamadı (zaman aşımı).".to_string()
+        } else {
+            format!("Soloist zaman aşımı: {log_tail}")
+        });
     }
 
     build_status(app, state)

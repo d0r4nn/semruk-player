@@ -6,7 +6,10 @@ import {
   DEMO_TRACKS,
   INITIAL_SHORTCUTS,
 } from "@/data/demoData";
+import { creditsIpc } from "@/services/creditsIpc";
+import { floatingLyricsIpc } from "@/services/floatingLyricsIpc";
 import { lyricsIpc } from "@/services/lyricsIpc";
+import { nativeDesktopIpc } from "@/services/nativeDesktopIpc";
 import {
   restoreMergenSession,
   type MergenSession,
@@ -19,21 +22,31 @@ import {
 import { spotifyAuthIpc } from "@/services/spotifyAuth";
 import {
   addTrackToSpotifyPlaylist,
+  checkFollowingArtist,
   createSpotifyPlaylist,
   fetchAlbumTracks,
+  fetchArtistAlbums,
+  fetchArtistDetail,
   fetchArtistTopTracks,
   fetchCurrentUserProfile,
   fetchHybridDiscoverBatch,
+  fetchPersonalReleaseRadar,
   fetchPlaylistTracks,
+  fetchRadioForTrack,
   fetchRecentlyPlayed,
+  fetchRelatedArtists,
   fetchSavedAlbums,
   fetchSavedTracks,
+  fetchSpotifyDevices,
   fetchTopArtists,
   fetchTopTracks,
   fetchUserPlaylists,
+  removePlaylistPositions,
   removeTrackFromLibrary,
   saveTrackToLibrary,
+  searchSpotifyArtists,
   searchSpotifyCatalog,
+  transferSpotifyPlayback,
   type SpotifyUserProfile,
 } from "@/services/spotifyApi";
 import {
@@ -44,16 +57,22 @@ import {
 } from "@/types/soloist";
 import type {
   AppSettings,
+  ArtistDossier,
   ArtistItem,
+  DiscordStatusPublic,
   LyricsConfigPublic,
   LyricsPayload,
+  ReleaseRadarItem,
+  SleepTimerMode,
   PageId,
   Playlist,
   PlaylistViewMode,
   PreviewSnapshot,
   RepeatMode,
   ShortcutItem,
+  SpotifyDevice,
   Track,
+  TrackCredits,
 } from "@/types/music";
 
 export const LIKED_PLAYLIST_ID = "__liked_songs__";
@@ -83,6 +102,11 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: "obsidian-glass",
   dynamicAmbientBackdrop: true,
   preferSpicyLyrics: true,
+  liquidSeekBar: true,
+  vinylStyle: "album-tinted",
+  windowMaterial: "solid",
+  artistHeroStyle: "cinematic",
+  scratchVolume: 75,
 };
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -201,10 +225,18 @@ interface PlayerStore {
   searchResults: { tracks: Track[]; playlists: Playlist[] } | null;
   searchLoading: boolean;
 
-  // Lyrics Engine (v1.5)
+  // Lyrics Engine (v1.5) & Credits Booklet / Floating Overlay (v2.0)
   lyricsConfig: LyricsConfigPublic | null;
   activeLyrics: LyricsPayload | null;
   lyricsLoading: boolean;
+  floatingLyricsOpen: boolean;
+  creditsCache: Record<string, TrackCredits>;
+  creditsLoading: boolean;
+
+  // Faz 2: Connect Devices & Discord RPC
+  spotifyDevices: SpotifyDevice[];
+  devicesLoading: boolean;
+  discordStatus: DiscordStatusPublic | null;
 
   // Catalog & Playback State
   tracks: Track[];
@@ -248,6 +280,27 @@ interface PlayerStore {
   // Settings
   settings: AppSettings;
 
+  // Faz 3 State (Artist, Radar, Pulse, Sleep Timer, Toast)
+  selectedArtist: {
+    artist: ArtistItem;
+    topTracks: Track[];
+    albums: Playlist[];
+    relatedArtists: ArtistItem[];
+    dossier: ArtistDossier | null;
+    isFollowing: boolean | null;
+    loading: boolean;
+    dossierLoading: boolean;
+  } | null;
+  artistHistory: ArtistItem[];
+  releaseRadar: ReleaseRadarItem[];
+  radarAlbumsCache: Record<string, Playlist>;
+  isPulseOpen: boolean;
+  toastMessage: string | null;
+  sleepTimerMode: SleepTimerMode;
+  sleepTimerEndAt: number | null;
+  sleepTimerRemainingSec: number | null;
+  sleepOriginalVolume: number | null;
+
   // Navigation Actions
   setActivePage: (page: PageId) => void;
   openNowPlaying: () => void;
@@ -265,7 +318,37 @@ interface PlayerStore {
     preferSpicy: boolean;
   }) => Promise<void>;
   fetchLyricsForTrack: (track: Track, forceRefresh?: boolean) => Promise<void>;
+  toggleFloatingLyrics: () => Promise<void>;
+  setFloatingLyricsOpen: (open: boolean) => void;
+  fetchCreditsForTrack: (track: Track) => Promise<void>;
   playArtistTopTracks: (artist: ArtistItem) => Promise<void>;
+
+  // Faz 2 Actions
+  refreshSpotifyDevices: () => Promise<void>;
+  transferToDevice: (deviceId: string) => Promise<void>;
+  loadDiscordStatus: () => Promise<void>;
+  saveDiscordConfig: (enabled: boolean, clientId: string) => Promise<void>;
+
+  // Faz 3 Actions
+  openArtist: (
+    artist: ArtistItem,
+    options?: { pushHistory?: boolean },
+  ) => Promise<void>;
+  openArtistByName: (artistName: string) => Promise<void>;
+  closeArtist: () => void;
+  openRadarRelease: (item: ReleaseRadarItem) => void;
+  startTrackRadio: (track: Track) => Promise<void>;
+  togglePulseModal: (open?: boolean) => void;
+  showToast: (message: string) => void;
+  setSleepTimer: (mode: SleepTimerMode, minutes?: number) => void;
+  cancelSleepTimer: () => void;
+  tickSleepTimer: () => void;
+  handleTrackEndedForSleep: () => boolean;
+  removeDuplicatesFromPlaylist: (
+    playlistId: string,
+    removals: Array<{ uri: string; position: number }>,
+    snapshotId?: string,
+  ) => Promise<number>;
 
   // Onboarding & Auth Actions
   initAuthOnBoot: () => Promise<void>;
@@ -333,6 +416,7 @@ interface PlayerStore {
 let wsClientSingleton: SoloistWsClient | null = null;
 let soloistBootDone = false;
 let authBootDone = false;
+let toastTimer: number | null = null;
 
 function getWsClient(
   _get: () => PlayerStore,
@@ -476,6 +560,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   lyricsConfig: null,
   activeLyrics: null,
   lyricsLoading: false,
+  floatingLyricsOpen: false,
+  creditsCache: {},
+  creditsLoading: false,
+
+  spotifyDevices: [],
+  devicesLoading: false,
+  discordStatus: null,
 
   tracks: DEMO_TRACKS,
   playlists: DEMO_PLAYLISTS,
@@ -514,6 +605,17 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
   settings: readStoredSettings(),
 
+  selectedArtist: null,
+  artistHistory: [],
+  releaseRadar: [],
+  radarAlbumsCache: {},
+  isPulseOpen: false,
+  toastMessage: null,
+  sleepTimerMode: "off",
+  sleepTimerEndAt: null,
+  sleepTimerRemainingSec: null,
+  sleepOriginalVolume: null,
+
   setActivePage: (page) =>
     set((state) => ({
       previousPage:
@@ -522,6 +624,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
           : state.previousPage,
       activePage: page,
       selectedPlaylistId: page === "library" ? state.selectedPlaylistId : null,
+      selectedArtist: null,
+      artistHistory: [],
     })),
 
   openNowPlaying: () =>
@@ -545,6 +649,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     set((state) => ({
       activePage: "library",
       selectedPlaylistId: playlistId,
+      selectedArtist: null,
+      artistHistory: [],
       playlistViewMode: state.settings.defaultPlaylistViewMode,
     })),
 
@@ -562,6 +668,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     authBootDone = true;
 
     void get().loadLyricsConfig();
+    void get().loadDiscordStatus();
 
     try {
       const mergen = await restoreMergenSession({ appId: MERGEN_APP_ID });
@@ -675,10 +782,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         topArtistsRes,
       ] = await Promise.allSettled([
         fetchCurrentUserProfile(),
-        fetchUserPlaylists(30),
-        fetchSavedAlbums(20),
+        fetchUserPlaylists(),
+        fetchSavedAlbums(),
         fetchRecentlyPlayed(20),
-        fetchSavedTracks(40),
+        fetchSavedTracks(),
         fetchTopTracks(20),
         fetchTopArtists(12),
       ]);
@@ -752,6 +859,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
       // Immediately prefetch a fresh 10-track discovery batch in background
       void get().fetchMoreDiscoverTracks(true);
+
+      // Load Personal Release Radar+ in background from top artists
+      if (topArtists.length > 0) {
+        void fetchPersonalReleaseRadar(topArtists, 12)
+          .then((radar) => {
+            if (radar.length > 0) {
+              set({ releaseRadar: radar });
+            }
+          })
+          .catch(() => {
+            // ignore transient error
+          });
+      }
     } catch (err) {
       set({
         spotifyError: getErrorMessage(err, "Spotify verileri alınamadı."),
@@ -768,7 +888,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
     const playlist =
       state.playlists.find((p) => p.id === playlistId) ??
-      state.searchResults?.playlists.find((p) => p.id === playlistId);
+      state.searchResults?.playlists.find((p) => p.id === playlistId) ??
+      state.selectedArtist?.albums.find((p) => p.id === playlistId) ??
+      state.radarAlbumsCache[playlistId];
 
     set({ playlistLoadingId: playlistId });
     try {
@@ -930,7 +1052,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       state.liveQueue.find((t) => t.id === trackId);
 
     if (state.wsConnected && state.soloistLoggedIn && target?.uri) {
-      getWsClient(get, set).play(target.uri);
+      const client = getWsClient(get, set);
+      if (!state.soloistDeviceActive) {
+        client.activate();
+      }
+      client.play(target.uri);
     }
 
     set({
@@ -967,11 +1093,17 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
     const playlist =
       state.playlists.find((p) => p.id === playlistId) ??
-      state.searchResults?.playlists.find((p) => p.id === playlistId);
+      state.searchResults?.playlists.find((p) => p.id === playlistId) ??
+      state.selectedArtist?.albums.find((p) => p.id === playlistId) ??
+      state.radarAlbumsCache[playlistId];
     if (!playlist) return;
 
     if (state.wsConnected && state.soloistLoggedIn && playlist.uri) {
-      getWsClient(get, set).play(playlist.uri);
+      const client = getWsClient(get, set);
+      if (!state.soloistDeviceActive) {
+        client.activate();
+      }
+      client.play(playlist.uri);
       set({
         isPlaying: true,
         previewTrackId: null,
@@ -999,6 +1131,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (state.isPlaying) {
         client.pause();
       } else {
+        if (!state.soloistDeviceActive) {
+          client.activate();
+        }
         client.play();
       }
     }
@@ -1096,6 +1231,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     const duration = track?.durationMs ?? 200000;
     const nextPos = state.positionMs + deltaMs;
     if (nextPos >= duration) {
+      if (get().handleTrackEndedForSleep()) {
+        set({ positionMs: 0 });
+        return;
+      }
       if (state.repeat === "track") {
         set({ positionMs: 0 });
       } else {
@@ -1488,6 +1627,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     if (soloistBootDone || !isTauriRuntime()) return;
     soloistBootDone = true;
     void syncCloseToTray(get().settings.closeToTray);
+    void nativeDesktopIpc.setWindowMaterial(get().settings.windowMaterial);
     try {
       const [cfg, status] = await Promise.all([
         soloistIpc.getConfig(),
@@ -1703,6 +1843,40 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     }
   },
 
+  fetchCreditsForTrack: async (track) => {
+    const existing = get().creditsCache[track.id];
+    if (existing) return;
+    set({ creditsLoading: true });
+    try {
+      const credits = await creditsIpc.fetchCredits({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+      });
+      set((s) => ({
+        creditsCache: {
+          ...s.creditsCache,
+          [track.id]: credits,
+        },
+      }));
+    } catch {
+      // ignore transient network error
+    } finally {
+      set({ creditsLoading: false });
+    }
+  },
+
+  toggleFloatingLyrics: async () => {
+    try {
+      const open = await floatingLyricsIpc.toggle();
+      set({ floatingLyricsOpen: open });
+    } catch {
+      // ignore
+    }
+  },
+
+  setFloatingLyricsOpen: (open) => set({ floatingLyricsOpen: open }),
+
   playArtistTopTracks: async (artist) => {
     const state = get();
     if (!state.spotifyLoggedIn) {
@@ -1735,6 +1909,496 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     }
   },
 
+  refreshSpotifyDevices: async () => {
+    if (!get().spotifyLoggedIn) return;
+    set({ devicesLoading: true });
+    try {
+      const devices = await fetchSpotifyDevices();
+      set({ spotifyDevices: devices });
+    } catch {
+      // ignore transient error
+    } finally {
+      set({ devicesLoading: false });
+    }
+  },
+
+  transferToDevice: async (deviceId) => {
+    if (!get().spotifyLoggedIn) return;
+    try {
+      await transferSpotifyPlayback(deviceId, true);
+      set((s) => ({
+        spotifyDevices: s.spotifyDevices.map((d) => ({
+          ...d,
+          isActive: d.id === deviceId,
+        })),
+      }));
+      setTimeout(() => {
+        void get().refreshSpotifyDevices();
+      }, 900);
+    } catch (err) {
+      set({
+        spotifyError: getErrorMessage(err, "Cihaza geçiş yapılamadı."),
+      });
+    }
+  },
+
+  loadDiscordStatus: async () => {
+    try {
+      const st = await nativeDesktopIpc.getDiscordStatus();
+      set({ discordStatus: st });
+    } catch {
+      // ignore
+    }
+  },
+
+  saveDiscordConfig: async (enabled, clientId) => {
+    try {
+      const st = await nativeDesktopIpc.saveDiscordConfig({ enabled, clientId });
+      set({ discordStatus: st });
+    } catch {
+      // ignore
+    }
+  },
+
+  showToast: (message) => {
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+    }
+    set({ toastMessage: message });
+    toastTimer = window.setTimeout(() => {
+      toastTimer = null;
+      set({ toastMessage: null });
+    }, 3200);
+  },
+
+  openArtist: async (artist, options) => {
+    const state = get();
+    const nextPage =
+      state.activePage === "library" || state.activePage === "home"
+        ? state.activePage
+        : "home";
+
+    const shouldPushHistory =
+      options?.pushHistory !== false &&
+      state.selectedArtist !== null &&
+      state.selectedArtist.artist.id !== artist.id;
+
+    const nextHistory = shouldPushHistory && state.selectedArtist
+      ? [...state.artistHistory, state.selectedArtist.artist].slice(-10)
+      : state.artistHistory;
+
+    set({
+      activePage: nextPage,
+      selectedPlaylistId: null,
+      artistHistory: nextHistory,
+      selectedArtist: {
+        artist,
+        topTracks: [],
+        albums: [],
+        relatedArtists: [],
+        dossier: null,
+        isFollowing: null,
+        loading: true,
+        dossierLoading: true,
+      },
+    });
+
+    // Fetch Wikipedia + MusicBrainz dossier independently so hero & tracks appear fast
+    void creditsIpc
+      .fetchArtistDossier(artist.name)
+      .then((dossier) => {
+        set((s) =>
+          s.selectedArtist?.artist.id === artist.id
+            ? {
+                selectedArtist: {
+                  ...s.selectedArtist,
+                  dossier,
+                  dossierLoading: false,
+                },
+              }
+            : {},
+        );
+      })
+      .catch(() => {
+        set((s) =>
+          s.selectedArtist?.artist.id === artist.id
+            ? {
+                selectedArtist: {
+                  ...s.selectedArtist,
+                  dossierLoading: false,
+                },
+              }
+            : {},
+        );
+      });
+
+    if (!state.spotifyLoggedIn || artist.id.startsWith("demo-")) {
+      const lowerName = artist.name.toLowerCase();
+      const matchingTracks = state.tracks.filter((t) =>
+        t.artist.toLowerCase().includes(lowerName),
+      );
+      const matchingAlbums = state.playlists.filter(
+        (p) =>
+          p.type === "album" && p.owner.toLowerCase().includes(lowerName),
+      );
+      const localRelated = state.topArtists
+        .filter((a) => a.id !== artist.id && a.name.toLowerCase() !== lowerName)
+        .slice(0, 6);
+
+      set((s) =>
+        s.selectedArtist?.artist.id === artist.id
+          ? {
+              selectedArtist: {
+                ...s.selectedArtist,
+                artist,
+                topTracks:
+                  matchingTracks.length > 0
+                    ? matchingTracks
+                    : state.tracks.slice(0, 5),
+                albums: matchingAlbums,
+                relatedArtists: localRelated,
+                loading: false,
+              },
+            }
+          : {},
+      );
+      return;
+    }
+
+    try {
+      const [detailRes, topRes, albumsRes, relatedRes, followRes] =
+        await Promise.allSettled([
+          fetchArtistDetail(artist.id),
+          fetchArtistTopTracks(artist.id, artist.name),
+          fetchArtistAlbums(artist.id, artist.name),
+          fetchRelatedArtists(artist.id, artist.name, artist.genres),
+          checkFollowingArtist(artist.id),
+        ]);
+
+      const detail =
+        detailRes.status === "fulfilled" ? detailRes.value : artist;
+      const topTracks = topRes.status === "fulfilled" ? topRes.value : [];
+      const albums = albumsRes.status === "fulfilled" ? albumsRes.value : [];
+      const relatedArtists =
+        relatedRes.status === "fulfilled" ? relatedRes.value : [];
+      const isFollowing =
+        followRes.status === "fulfilled" ? followRes.value : null;
+
+      const loadedAlbumsMap: Record<string, Playlist> = {};
+      for (const alb of albums) {
+        loadedAlbumsMap[alb.id] = alb;
+      }
+
+      if (topTracks.length > 0) {
+        set((s) => ({
+          tracks: mergeTracksUnique(s.tracks, topTracks),
+        }));
+      }
+
+      set((s) =>
+        s.selectedArtist?.artist.id === artist.id
+          ? {
+              radarAlbumsCache: {
+                ...s.radarAlbumsCache,
+                ...loadedAlbumsMap,
+              },
+              selectedArtist: {
+                ...s.selectedArtist,
+                artist: detail,
+                topTracks,
+                albums,
+                relatedArtists,
+                isFollowing,
+                loading: false,
+              },
+            }
+          : {},
+      );
+    } catch {
+      set((s) =>
+        s.selectedArtist
+          ? { selectedArtist: { ...s.selectedArtist, loading: false } }
+          : {},
+      );
+    }
+  },
+
+  openArtistByName: async (artistName) => {
+    const primaryName = artistName.split(",")[0]?.trim() || artistName.trim();
+    if (!primaryName) return;
+
+    const state = get();
+    const lower = primaryName.toLowerCase();
+    const known =
+      state.topArtists.find((a) => a.name.toLowerCase() === lower) ??
+      state.topArtists.find((a) => a.name.toLowerCase().includes(lower));
+
+    if (known) {
+      await get().openArtist(known);
+      return;
+    }
+
+    if (state.spotifyLoggedIn) {
+      try {
+        const artists = await searchSpotifyArtists(primaryName, 4);
+        const match =
+          artists.find((a) => a.name.toLowerCase() === lower) ?? artists[0];
+        if (match) {
+          await get().openArtist(match);
+          return;
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    await get().openArtist({
+      id: `demo-${lower.replace(/[^a-z0-9]+/g, "-")}`,
+      uri: "",
+      name: primaryName,
+      imageUrl: "",
+      genres: [],
+    });
+  },
+
+  closeArtist: () => {
+    const state = get();
+    if (state.artistHistory.length > 0) {
+      const nextHistory = [...state.artistHistory];
+      const prevArtist = nextHistory.pop();
+      if (prevArtist) {
+        set({ artistHistory: nextHistory });
+        void get().openArtist(prevArtist, { pushHistory: false });
+        return;
+      }
+    }
+    set({ selectedArtist: null, artistHistory: [] });
+  },
+
+  openRadarRelease: (item) => {
+    const albumEntry: Playlist = {
+      id: item.id,
+      uri: item.uri,
+      title: item.name,
+      description: item.releaseDate
+        ? `Yayın Tarihi: ${item.releaseDate}`
+        : "Yeni Çıkan",
+      owner: item.artistName,
+      coverUrl: item.coverUrl,
+      accentColor: "#18181B",
+      type: "album",
+      trackIds: [],
+    };
+
+    set((s) => ({
+      radarAlbumsCache: {
+        ...s.radarAlbumsCache,
+        [item.id]: albumEntry,
+      },
+    }));
+    get().openPlaylist(item.id);
+    void get().loadPlaylistTracks(item.id);
+  },
+
+  startTrackRadio: async (track) => {
+    const state = get();
+    state.showToast(`"${track.title}" için radyo hazırlanıyor...`);
+
+    if (!state.spotifyLoggedIn || track.id.startsWith("demo-")) {
+      const candidates = state.tracks
+        .filter((t) => t.id !== track.id)
+        .sort((a, b) => {
+          const aMatch =
+            a.genre && track.genre && a.genre === track.genre ? 1 : 0;
+          const bMatch =
+            b.genre && track.genre && b.genre === track.genre ? 1 : 0;
+          return bMatch - aMatch;
+        })
+        .slice(0, 12);
+
+      state.playTrack(
+        track.id,
+        candidates.map((t) => t.id),
+      );
+      state.showToast(`"${track.title}" radyosu başlatıldı (${candidates.length} parça).`);
+      return;
+    }
+
+    try {
+      const radioTracks = await fetchRadioForTrack(track, 15);
+      if (radioTracks.length > 0) {
+        set((s) => ({
+          tracks: mergeTracksUnique(s.tracks, [track, ...radioTracks]),
+        }));
+      }
+      const nextQueueIds = radioTracks.map((t) => t.id);
+      get().playTrack(track.id, nextQueueIds);
+
+      if (state.wsConnected && state.soloistLoggedIn && radioTracks.length > 0) {
+        const ws = getWsClient(get, set);
+        for (const t of radioTracks.slice(0, 6)) {
+          if (t.uri) ws.addToQueue(t.uri);
+        }
+      }
+
+      get().showToast(
+        radioTracks.length > 0
+          ? `"${track.title}" radyosu başlatıldı (${radioTracks.length} öneri).`
+          : `"${track.title}" çalınıyor.`,
+      );
+    } catch {
+      get().playTrack(track.id);
+    }
+  },
+
+  togglePulseModal: (open) =>
+    set((s) => ({
+      isPulseOpen: open !== undefined ? open : !s.isPulseOpen,
+    })),
+
+  setSleepTimer: (mode, minutes = 30) => {
+    if (mode === "off") {
+      get().cancelSleepTimer();
+      return;
+    }
+    const state = get();
+    if (mode === "track_end") {
+      set({
+        sleepTimerMode: "track_end",
+        sleepTimerEndAt: null,
+        sleepTimerRemainingSec: null,
+        sleepOriginalVolume: state.sleepOriginalVolume ?? state.volume,
+      });
+      state.showToast("Uyku zamanlayıcısı: Bu parça bitince durdurulacak.");
+      return;
+    }
+
+    const safeMins = Math.max(1, Math.min(240, Math.round(minutes)));
+    const totalSec = safeMins * 60;
+    set({
+      sleepTimerMode: "minutes",
+      sleepTimerEndAt: Date.now() + totalSec * 1000,
+      sleepTimerRemainingSec: totalSec,
+      sleepOriginalVolume: state.sleepOriginalVolume ?? state.volume,
+    });
+    state.showToast(`Uyku zamanlayıcısı ${safeMins} dakika olarak ayarlandı.`);
+  },
+
+  cancelSleepTimer: () => {
+    const state = get();
+    const originalVol = state.sleepOriginalVolume;
+    set({
+      sleepTimerMode: "off",
+      sleepTimerEndAt: null,
+      sleepTimerRemainingSec: null,
+      sleepOriginalVolume: null,
+    });
+    if (originalVol !== null && state.volume < originalVol) {
+      state.setVolume(originalVol);
+    }
+  },
+
+  tickSleepTimer: () => {
+    const state = get();
+    if (state.sleepTimerMode !== "minutes" || state.sleepTimerEndAt === null) {
+      return;
+    }
+
+    const remainingMs = state.sleepTimerEndAt - Date.now();
+    const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+
+    if (remainingMs <= 0) {
+      const restoreVol = state.sleepOriginalVolume;
+      if (state.isPlaying) {
+        state.togglePlayPause();
+      }
+      set({
+        sleepTimerMode: "off",
+        sleepTimerEndAt: null,
+        sleepTimerRemainingSec: null,
+        sleepOriginalVolume: null,
+      });
+      if (restoreVol !== null) {
+        state.setVolume(restoreVol);
+      }
+      state.showToast("Uyku zamanlayıcısı bitti, oynatma durduruldu.");
+      return;
+    }
+
+    if (remainingMs <= 10_000) {
+      const baseVol =
+        state.sleepOriginalVolume !== null ? state.sleepOriginalVolume : state.volume;
+      const targetVol = Math.max(
+        0,
+        Math.round(baseVol * Math.max(0, remainingMs / 10_000)),
+      );
+      if (targetVol !== state.volume) {
+        state.setVolume(targetVol);
+      }
+    }
+
+    if (remainingSec !== state.sleepTimerRemainingSec) {
+      set({ sleepTimerRemainingSec: remainingSec });
+    }
+  },
+
+  handleTrackEndedForSleep: () => {
+    const state = get();
+    if (state.sleepTimerMode !== "track_end") {
+      return false;
+    }
+    if (state.isPlaying) {
+      state.togglePlayPause();
+    }
+    set({
+      sleepTimerMode: "off",
+      sleepTimerEndAt: null,
+      sleepTimerRemainingSec: null,
+      sleepOriginalVolume: null,
+    });
+    state.showToast("Parça sona erdi — uyku zamanlayıcısı oynatmayı durdurdu.");
+    return true;
+  },
+
+  removeDuplicatesFromPlaylist: async (playlistId, removals, snapshotId) => {
+    if (removals.length === 0) return 0;
+    const state = get();
+
+    if (state.spotifyLoggedIn && !playlistId.startsWith("pl-")) {
+      await removePlaylistPositions(playlistId, removals, snapshotId);
+      const removedPosSet = new Set(removals.map((r) => r.position));
+      const existingList = state.playlistTracksCache[playlistId] ?? [];
+      const cleaned = existingList.filter((_, idx) => !removedPosSet.has(idx));
+      set((s) => ({
+        playlistTracksCache: {
+          ...s.playlistTracksCache,
+          [playlistId]: cleaned,
+        },
+        playlists: s.playlists.map((pl) =>
+          pl.id === playlistId
+            ? { ...pl, trackIds: cleaned.map((t) => t.id) }
+            : pl,
+        ),
+      }));
+      get().showToast(`${removals.length} tekrarlanan parça listeden temizlendi.`);
+      return removals.length;
+    }
+
+    const removedPosSet = new Set(removals.map((r) => r.position));
+    set((s) => ({
+      playlists: s.playlists.map((pl) =>
+        pl.id === playlistId
+          ? {
+              ...pl,
+              trackIds: pl.trackIds.filter((_, idx) => !removedPosSet.has(idx)),
+            }
+          : pl,
+      ),
+    }));
+    get().showToast(`${removals.length} tekrarlanan parça temizlendi.`);
+    return removals.length;
+  },
+
   updateSettings: (patch) => {
     set((state) => {
       const next = { ...state.settings, ...patch };
@@ -1743,6 +2407,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     });
     if (patch.closeToTray !== undefined) {
       void syncCloseToTray(patch.closeToTray);
+    }
+    if (patch.windowMaterial !== undefined) {
+      void nativeDesktopIpc.setWindowMaterial(patch.windowMaterial);
     }
   },
 }));

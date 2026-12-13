@@ -1,5 +1,11 @@
 import { spotifyAuthIpc } from "@/services/spotifyAuth";
-import type { ArtistItem, Playlist, Track } from "@/types/music";
+import type {
+  ArtistItem,
+  Playlist,
+  ReleaseRadarItem,
+  SpotifyDevice,
+  Track,
+} from "@/types/music";
 
 const SPOTIFY_API_BASE = "https://api.spotify.com/v1";
 
@@ -34,11 +40,7 @@ interface RawTrack {
   name?: string;
   duration_ms?: number;
   artists?: RawArtist[];
-  album?: {
-    id?: string;
-    name?: string;
-    images?: RawImage[];
-  };
+  album?: Partial<RawAlbum>;
 }
 
 interface RawPlaylist {
@@ -59,6 +61,8 @@ interface RawAlbum {
   artists?: RawArtist[];
   images?: RawImage[];
   total_tracks?: number;
+  release_date?: string;
+  album_type?: string;
 }
 
 export interface SpotifyUserProfile {
@@ -75,8 +79,12 @@ async function spotifyFetch<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error("Spotify oturumu bulunamadı.");
   }
 
+  const url = path.startsWith("https://")
+    ? path
+    : `${SPOTIFY_API_BASE}${path}`;
+
   const doRequest = (token: string) =>
-    fetch(`${SPOTIFY_API_BASE}${path}`, {
+    fetch(url, {
       ...init,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -94,6 +102,16 @@ async function spotifyFetch<T>(path: string, init?: RequestInit): Promise<T> {
     resp = await doRequest(session.access_token);
   }
 
+  if (resp.status === 429) {
+    const retrySec = Number(resp.headers.get("retry-after") || "1");
+    const delayMs = Math.max(
+      300,
+      Math.min(3000, Number.isFinite(retrySec) ? retrySec * 1000 : 1000),
+    );
+    await new Promise((r) => setTimeout(r, delayMs));
+    resp = await doRequest(session.access_token);
+  }
+
   if (!resp.ok) {
     const text = await resp.text().catch(() => "");
     throw new Error(`Spotify API hatası (${resp.status}): ${text.slice(0, 180)}`);
@@ -108,6 +126,33 @@ async function spotifyFetch<T>(path: string, init?: RequestInit): Promise<T> {
     return undefined as T;
   }
   return (await resp.json()) as T;
+}
+
+async function fetchAllPages<TItem>(
+  initialPath: string,
+  maxPages = 100,
+): Promise<TItem[]> {
+  type PageResponse = { items?: TItem[]; next?: string | null };
+  const collected: TItem[] = [];
+  let nextUrl: string | null = initialPath;
+  const visited = new Set<string>();
+  let pages = 0;
+
+  while (nextUrl && pages < maxPages && !visited.has(nextUrl)) {
+    visited.add(nextUrl);
+    pages += 1;
+    const page: PageResponse = await spotifyFetch<PageResponse>(nextUrl);
+    if (Array.isArray(page?.items)) {
+      collected.push(...page.items);
+    }
+    nextUrl =
+      typeof page?.next === "string" &&
+      page.next.startsWith("https://api.spotify.com/")
+        ? page.next
+        : null;
+  }
+
+  return collected;
 }
 
 function pickImage(images?: RawImage[], fallbackTitle = "S"): string {
@@ -173,6 +218,9 @@ export function mapRawAlbum(raw: RawAlbum): Playlist {
     accentColor: "#F4F2EC",
     type: "album",
     trackIds: [],
+    releaseDate: raw.release_date ?? "",
+    albumType: raw.album_type ?? "album",
+    totalTracks: raw.total_tracks,
   };
 }
 
@@ -194,32 +242,37 @@ export async function fetchCurrentUserProfile(): Promise<SpotifyUserProfile> {
   };
 }
 
-export async function fetchUserPlaylists(limit = 30): Promise<Playlist[]> {
-  const res = await spotifyFetch<{ items?: RawPlaylist[] }>(
-    `/me/playlists?limit=${limit}`,
-  );
-  return (res.items ?? []).map(mapRawPlaylist);
+export async function fetchUserPlaylists(
+  maxItems?: number,
+): Promise<Playlist[]> {
+  const items = await fetchAllPages<RawPlaylist>("/me/playlists?limit=50");
+  const out: Playlist[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    if (!raw?.id || seen.has(raw.id)) continue;
+    seen.add(raw.id);
+    out.push(mapRawPlaylist(raw));
+  }
+  return typeof maxItems === "number" ? out.slice(0, maxItems) : out;
 }
 
 export async function fetchPlaylistTracks(playlistId: string): Promise<Track[]> {
-  type PlaylistItemsResp = {
-    items?: Array<{ item?: RawTrack | null; track?: RawTrack | null }>;
-  };
+  type PlaylistItemEntry = { item?: RawTrack | null; track?: RawTrack | null };
 
-  let res: PlaylistItemsResp;
+  let entries: PlaylistItemEntry[];
   try {
-    res = await spotifyFetch<PlaylistItemsResp>(
+    entries = await fetchAllPages<PlaylistItemEntry>(
       `/playlists/${encodeURIComponent(playlistId)}/items?limit=50`,
     );
   } catch {
-    res = await spotifyFetch<PlaylistItemsResp>(
-      `/playlists/${encodeURIComponent(playlistId)}/tracks?limit=50`,
+    entries = await fetchAllPages<PlaylistItemEntry>(
+      `/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`,
     );
   }
 
   const out: Track[] = [];
   const seen = new Set<string>();
-  for (const entry of res.items ?? []) {
+  for (const entry of entries) {
     const mapped = mapRawTrack(entry.item ?? entry.track);
     if (mapped && !seen.has(mapped.id)) {
       seen.add(mapped.id);
@@ -245,16 +298,20 @@ export async function fetchRecentlyPlayed(limit = 20): Promise<Track[]> {
   return out;
 }
 
-export async function fetchSavedTracks(limit = 30): Promise<Track[]> {
-  const res = await spotifyFetch<{ items?: Array<{ track?: RawTrack }> }>(
-    `/me/tracks?limit=${limit}`,
+export async function fetchSavedTracks(maxItems?: number): Promise<Track[]> {
+  const items = await fetchAllPages<{ track?: RawTrack | null }>(
+    "/me/tracks?limit=50",
   );
   const out: Track[] = [];
-  for (const item of res.items ?? []) {
+  const seen = new Set<string>();
+  for (const item of items) {
     const mapped = mapRawTrack(item.track);
-    if (mapped) out.push(mapped);
+    if (mapped && !seen.has(mapped.id)) {
+      seen.add(mapped.id);
+      out.push(mapped);
+    }
   }
-  return out;
+  return typeof maxItems === "number" ? out.slice(0, maxItems) : out;
 }
 
 export async function fetchTopTracks(limit = 20): Promise<Track[]> {
@@ -384,24 +441,29 @@ export async function removeTrackFromLibrary(trackId: string): Promise<void> {
   }
 }
 
-export async function fetchSavedAlbums(limit = 20): Promise<Playlist[]> {
-  const res = await spotifyFetch<{ items?: Array<{ album?: RawAlbum }> }>(
-    `/me/albums?limit=${limit}`,
+export async function fetchSavedAlbums(maxItems?: number): Promise<Playlist[]> {
+  const items = await fetchAllPages<{ album?: RawAlbum | null }>(
+    "/me/albums?limit=50",
   );
-  return (res.items ?? [])
-    .map((item) => (item.album ? mapRawAlbum(item.album) : null))
-    .filter((a): a is Playlist => Boolean(a));
+  const out: Playlist[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!item.album?.id || seen.has(item.album.id)) continue;
+    seen.add(item.album.id);
+    out.push(mapRawAlbum(item.album));
+  }
+  return typeof maxItems === "number" ? out.slice(0, maxItems) : out;
 }
 
 export async function fetchAlbumTracks(
   albumId: string,
   albumMeta?: { title?: string; coverUrl?: string },
 ): Promise<Track[]> {
-  const res = await spotifyFetch<{ items?: RawTrack[] }>(
+  const rawItems = await fetchAllPages<RawTrack>(
     `/albums/${encodeURIComponent(albumId)}/tracks?limit=50`,
   );
   const out: Track[] = [];
-  for (const raw of res.items ?? []) {
+  for (const raw of rawItems) {
     if (!raw.id || !raw.uri) continue;
     const title = raw.name?.trim() || "İsimsiz Parça";
     const artist =
@@ -541,4 +603,391 @@ export async function fetchHybridDiscoverBatch(
   }
 
   return candidates.sort(() => Math.random() - 0.5).slice(0, limit);
+}
+
+export async function fetchSpotifyDevices(): Promise<SpotifyDevice[]> {
+  interface RawDevice {
+    id?: string | null;
+    name?: string;
+    type?: string;
+    is_active?: boolean;
+    volume_percent?: number | null;
+    is_restricted?: boolean;
+  }
+
+  const res = await spotifyFetch<{ devices?: RawDevice[] }>("/me/player/devices");
+  return (res.devices ?? [])
+    .filter((d): d is RawDevice & { id: string } => Boolean(d.id))
+    .map((d) => ({
+      id: d.id,
+      name: d.name?.trim() || "Spotify Cihazı",
+      type: d.type?.trim() || "Computer",
+      isActive: Boolean(d.is_active),
+      volumePercent: d.volume_percent ?? null,
+      isRestricted: Boolean(d.is_restricted),
+    }));
+}
+
+export async function transferSpotifyPlayback(
+  deviceId: string,
+  play = true,
+): Promise<void> {
+  await spotifyFetch<void>("/me/player", {
+    method: "PUT",
+    body: JSON.stringify({
+      device_ids: [deviceId],
+      play,
+    }),
+  });
+}
+
+export async function fetchArtistDetail(artistId: string): Promise<ArtistItem> {
+  const raw = await spotifyFetch<RawArtist>(
+    `/artists/${encodeURIComponent(artistId)}`,
+  );
+  const mapped = mapRawArtist(raw);
+  if (!mapped) {
+    throw new Error("Sanatçı detayı alınamadı.");
+  }
+  return mapped;
+}
+
+export async function searchSpotifyArtists(
+  query: string,
+  limit = 5,
+): Promise<ArtistItem[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+  const data = await spotifyFetch<{ artists?: { items?: RawArtist[] } }>(
+    `/search?q=${encodeURIComponent(clean)}&type=artist&limit=${limit}`,
+  );
+  return (data.artists?.items ?? [])
+    .map((a) => mapRawArtist(a))
+    .filter((a): a is ArtistItem => Boolean(a));
+}
+
+export async function fetchArtistAlbums(
+  artistId: string,
+  artistName = "",
+  maxPages = 6,
+): Promise<Playlist[]> {
+  let rawItems: RawAlbum[] = [];
+
+  try {
+    rawItems = await fetchAllPages<RawAlbum>(
+      `/artists/${encodeURIComponent(artistId)}/albums?include_groups=album,single&limit=20`,
+      maxPages,
+    );
+  } catch {
+    try {
+      const single = await spotifyFetch<{ items?: RawAlbum[] }>(
+        `/artists/${encodeURIComponent(artistId)}/albums?include_groups=album,single&limit=10`,
+      );
+      rawItems = single.items ?? [];
+    } catch {
+      rawItems = [];
+    }
+  }
+
+  // Fallback for Spotify Personal Web API Dev Mode apps where /artists/{id}/albums may return empty or 403
+  if (rawItems.length === 0 && artistName.trim()) {
+    const cleanName = artistName.trim();
+    const targetLower = cleanName.toLocaleLowerCase("tr-TR");
+    const matchesArtist = (artists?: RawArtist[]) =>
+      Boolean(
+        artists?.some(
+          (a) =>
+            a.id === artistId ||
+            (a.name ?? "").trim().toLocaleLowerCase("tr-TR") === targetLower,
+        ),
+      );
+
+    const [albumSearch, trackSearch] = await Promise.allSettled([
+      spotifyFetch<{ albums?: { items?: Array<RawAlbum | null> } }>(
+        `/search?q=${encodeURIComponent(`artist:"${cleanName}"`)}&type=album&limit=10`,
+      ),
+      spotifyFetch<{ tracks?: { items?: Array<RawTrack | null> } }>(
+        `/search?q=${encodeURIComponent(`artist:"${cleanName}"`)}&type=track&limit=10`,
+      ),
+    ]);
+
+    if (albumSearch.status === "fulfilled") {
+      for (const alb of albumSearch.value.albums?.items ?? []) {
+        if (alb && alb.id && matchesArtist(alb.artists)) {
+          rawItems.push(alb);
+        }
+      }
+    }
+    if (trackSearch.status === "fulfilled") {
+      for (const trk of trackSearch.value.tracks?.items ?? []) {
+        const alb = trk?.album;
+        if (
+          alb &&
+          typeof alb.id === "string" &&
+          alb.id &&
+          (matchesArtist(alb.artists) || matchesArtist(trk?.artists))
+        ) {
+          rawItems.push({ ...alb, id: alb.id });
+        }
+      }
+    }
+  }
+
+  const byNormalizedTitle = new Map<string, Playlist>();
+  for (const raw of rawItems) {
+    if (!raw.id) continue;
+    const mapped = mapRawAlbum(raw);
+    const key = mapped.title.trim().toLocaleLowerCase("tr-TR");
+    const existing = byNormalizedTitle.get(key);
+    if (
+      !existing ||
+      (mapped.totalTracks ?? 0) > (existing.totalTracks ?? 0)
+    ) {
+      byNormalizedTitle.set(key, mapped);
+    }
+  }
+  return [...byNormalizedTitle.values()].sort((a, b) =>
+    (b.releaseDate || "").localeCompare(a.releaseDate || ""),
+  );
+}
+
+export async function fetchRelatedArtists(
+  artistId: string,
+  artistName: string,
+  genres: string[],
+): Promise<ArtistItem[]> {
+  const lowerSelf = artistName.trim().toLowerCase();
+  try {
+    const data = await spotifyFetch<{ artists?: RawArtist[] }>(
+      `/artists/${encodeURIComponent(artistId)}/related-artists`,
+    );
+    const mapped = (data.artists ?? [])
+      .map((a) => mapRawArtist(a))
+      .filter((a): a is ArtistItem => Boolean(a))
+      .filter(
+        (a) =>
+          a.id !== artistId &&
+          a.name.trim().toLowerCase() !== lowerSelf,
+      );
+    if (mapped.length > 0) {
+      return mapped.slice(0, 10);
+    }
+  } catch {
+    // Spotify Dev Mode apps often restrict related-artists; fall back below
+  }
+
+  try {
+    const seed = genres[0]?.trim() || artistName.trim();
+    if (!seed) return [];
+    const results = await searchSpotifyArtists(seed, 10);
+    return results
+      .filter(
+        (a) =>
+          a.id !== artistId && a.name.trim().toLowerCase() !== lowerSelf,
+      )
+      .slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
+export async function checkFollowingArtist(
+  artistId: string,
+): Promise<boolean | null> {
+  if (!artistId || artistId.startsWith("demo-")) return null;
+  try {
+    const res = await spotifyFetch<boolean[]>(
+      `/me/following/contains?type=artist&ids=${encodeURIComponent(artistId)}`,
+    );
+    return Array.isArray(res) ? Boolean(res[0]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPersonalReleaseRadar(
+  seedArtists: ArtistItem[],
+  limit = 12,
+): Promise<ReleaseRadarItem[]> {
+  const validSeeds = seedArtists
+    .filter((a) => a.id && !a.id.startsWith("demo-"))
+    .slice(0, 7);
+  if (validSeeds.length === 0) return [];
+
+  const responses = await Promise.allSettled(
+    validSeeds.map((artist) =>
+      spotifyFetch<{ items?: RawAlbum[] }>(
+        `/artists/${encodeURIComponent(artist.id)}/albums?include_groups=album,single&limit=4`,
+      ).then((res) => ({ artist, items: res.items ?? [] })),
+    ),
+  );
+
+  const collected: ReleaseRadarItem[] = [];
+  const seen = new Set<string>();
+
+  for (const res of responses) {
+    if (res.status !== "fulfilled") continue;
+    const { artist, items } = res.value;
+    for (const album of items) {
+      if (!album.id || !album.name) continue;
+      const primaryArtist = album.artists?.[0]?.name ?? artist.name;
+      const dedupeKey = `${album.name.trim().toLowerCase()}::${primaryArtist.trim().toLowerCase()}`;
+      if (seen.has(album.id) || seen.has(dedupeKey)) continue;
+      seen.add(album.id);
+      seen.add(dedupeKey);
+
+      collected.push({
+        id: album.id,
+        uri: album.uri ?? `spotify:album:${album.id}`,
+        name: album.name,
+        artistName:
+          album.artists?.map((a) => a.name).filter(Boolean).join(", ") ||
+          artist.name,
+        artistId: album.artists?.[0]?.id ?? artist.id,
+        coverUrl: pickImage(album.images, album.name),
+        releaseDate: album.release_date ?? "",
+        albumType: album.album_type ?? "single",
+      });
+    }
+  }
+
+  return collected
+    .sort((a, b) => (b.releaseDate || "").localeCompare(a.releaseDate || ""))
+    .slice(0, limit);
+}
+
+export async function fetchRadioForTrack(
+  seedTrack: Track,
+  limit = 15,
+): Promise<Track[]> {
+  if (!seedTrack.id || seedTrack.id.startsWith("demo-")) {
+    return [];
+  }
+
+  // Try Spotify Recommendations endpoint first (may be restricted for some apps)
+  try {
+    const rec = await spotifyFetch<{ tracks?: RawTrack[] }>(
+      `/recommendations?seed_tracks=${encodeURIComponent(seedTrack.id)}&limit=${limit}`,
+    );
+    const mapped = (rec.tracks ?? [])
+      .filter((t) => t?.id && t.id !== seedTrack.id)
+      .map((t) => mapRawTrack(t))
+      .filter((t): t is Track => Boolean(t));
+    if (mapped.length > 0) {
+      return mapped.slice(0, limit);
+    }
+  } catch {
+    // Fallback below when recommendations endpoint is unavailable
+  }
+
+  const primaryArtist = seedTrack.artist.split(",")[0]?.trim() || seedTrack.artist;
+  const results: Track[] = [];
+  const seenIds = new Set<string>([seedTrack.id]);
+
+  try {
+    const [artists, search] = await Promise.all([
+      searchSpotifyArtists(primaryArtist, 2),
+      searchSpotifyCatalog(primaryArtist),
+    ]);
+    const matchingArtist = artists[0];
+    if (matchingArtist?.id) {
+      try {
+        const top = await fetchArtistTopTracks(
+          matchingArtist.id,
+          matchingArtist.name,
+        );
+        for (const t of top) {
+          if (!seenIds.has(t.id)) {
+            seenIds.add(t.id);
+            results.push(t);
+          }
+        }
+      } catch {
+        // ignore top tracks fallback failure
+      }
+    }
+    for (const t of search.tracks) {
+      if (!seenIds.has(t.id)) {
+        seenIds.add(t.id);
+        results.push(t);
+      }
+    }
+  } catch {
+    // ignore catalog search fallback failure
+  }
+
+  return results.slice(0, limit);
+}
+
+export async function fetchPlaylistTracksRaw(
+  playlistId: string,
+): Promise<{ tracks: Track[]; snapshotId?: string }> {
+  type RawEntry = { item?: RawTrack | null; track?: RawTrack | null };
+  type FirstResp = {
+    items?: RawEntry[];
+    next?: string | null;
+    snapshot_id?: string;
+  };
+
+  let firstPage: FirstResp;
+  try {
+    firstPage = await spotifyFetch<FirstResp>(
+      `/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`,
+    );
+  } catch {
+    firstPage = await spotifyFetch<FirstResp>(
+      `/playlists/${encodeURIComponent(playlistId)}/items?limit=50`,
+    );
+  }
+
+  let allEntries: RawEntry[] = firstPage.items ?? [];
+  if (
+    typeof firstPage.next === "string" &&
+    firstPage.next.startsWith("https://api.spotify.com/")
+  ) {
+    const rest = await fetchAllPages<RawEntry>(firstPage.next);
+    allEntries = [...allEntries, ...rest];
+  }
+
+  const tracks = allEntries
+    .map((entry) => entry.item ?? entry.track)
+    .filter((t): t is RawTrack => Boolean(t && t.id && t.name))
+    .map((t) => mapRawTrack(t))
+    .filter((t): t is Track => Boolean(t));
+
+  return { tracks, snapshotId: firstPage.snapshot_id };
+}
+
+export async function removePlaylistPositions(
+  playlistId: string,
+  removals: Array<{ uri: string; position: number }>,
+  snapshotId?: string,
+): Promise<void> {
+  if (removals.length === 0) return;
+
+  const byUri = new Map<string, number[]>();
+  for (const item of removals) {
+    const list = byUri.get(item.uri) ?? [];
+    list.push(item.position);
+    byUri.set(item.uri, list);
+  }
+
+  const trackEntries = [...byUri.entries()].map(([uri, positions]) => ({
+    uri,
+    positions,
+  }));
+
+  for (let i = 0; i < trackEntries.length; i += 50) {
+    const slice = trackEntries.slice(i, i + 50);
+    await spotifyFetch<void>(
+      `/playlists/${encodeURIComponent(playlistId)}/tracks`,
+      {
+        method: "DELETE",
+        body: JSON.stringify({
+          tracks: slice,
+          ...(snapshotId ? { snapshot_id: snapshotId } : {}),
+        }),
+      },
+    );
+  }
 }

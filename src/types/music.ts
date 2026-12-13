@@ -44,7 +44,71 @@ export interface LyricsLine {
   isInstrumental?: boolean;
 }
 
-export type LyricsProvider = "spicy" | "lrclib" | "lyrics_ovh" | "none";
+export type LyricsProvider = "spicy" | "karalyr" | "lrclib" | "lyrics_ovh" | "none";
+export type VinylStyle = "classic-black" | "album-tinted";
+export type WindowMaterial = "solid" | "mica" | "acrylic";
+export type ArtistHeroStyle = "cinematic" | "editorial";
+
+export interface ArtistLink {
+  label: string;
+  url: string;
+}
+
+export interface ArtistDossier {
+  artistName: string;
+  bio?: string;
+  description?: string;
+  wikiUrl?: string;
+  wikiImageUrl?: string;
+  origin?: string;
+  activeYears?: string;
+  artistType?: string;
+  links: ArtistLink[];
+  cached: boolean;
+}
+
+export interface ReleaseRadarItem {
+  id: string;
+  uri: string;
+  name: string;
+  artistName: string;
+  artistId?: string;
+  coverUrl: string;
+  releaseDate: string;
+  albumType: string;
+}
+
+export type SleepTimerMode = "off" | "track_end" | "minutes";
+
+export interface SpotifyDevice {
+  id: string;
+  name: string;
+  type: string;
+  isActive: boolean;
+  volumePercent: number | null;
+  isRestricted: boolean;
+}
+
+export interface DiscordStatusPublic {
+  enabled: boolean;
+  client_id: string;
+  connected: boolean;
+  status_text: string;
+}
+
+export interface TrackCredits {
+  title: string;
+  artist: string;
+  album: string;
+  releaseDate?: string;
+  label?: string;
+  producers: string[];
+  writers: string[];
+  country?: string;
+  artistBio?: string;
+  artistSummaryUrl?: string;
+  cached: boolean;
+}
 export type LyricsSyncType =
   | "syllable"
   | "line"
@@ -78,6 +142,9 @@ export interface Playlist {
   accentColor: string;
   type: "playlist" | "album";
   trackIds: string[];
+  releaseDate?: string;
+  albumType?: string;
+  totalTracks?: number;
 }
 
 export interface ShortcutItem {
@@ -100,6 +167,11 @@ export interface AppSettings {
   theme: ThemeId;
   dynamicAmbientBackdrop: boolean;
   preferSpicyLyrics: boolean;
+  liquidSeekBar: boolean;
+  vinylStyle: VinylStyle;
+  windowMaterial: WindowMaterial;
+  artistHeroStyle: ArtistHeroStyle;
+  scratchVolume: number;
 }
 
 export interface PreviewSnapshot {

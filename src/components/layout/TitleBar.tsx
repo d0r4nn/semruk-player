@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Copy, Minus, Square, X } from "lucide-react";
+import { SemrukLogo } from "@/components/ui/SemrukLogo";
 
 const isTauriRuntime = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -34,8 +35,9 @@ export const TitleBar: React.FC = () => {
     >
       <div
         data-tauri-drag-region
-        className="pointer-events-none flex items-center"
+        className="pointer-events-none flex items-center gap-2"
       >
+        <SemrukLogo className="h-5 w-5 shrink-0" />
         <span className="text-[13px] font-medium tracking-[-0.01em] text-[var(--semruk-muted)]">
           Semruk Player
         </span>

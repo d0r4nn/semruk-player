@@ -1,12 +1,16 @@
 mod cover_cache;
+mod credits;
+mod discord_rpc;
 mod lyrics;
+mod smtc;
 mod soloist;
 mod spotify_auth;
+mod taskbar;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub struct AppPrefs {
@@ -36,8 +40,92 @@ fn set_close_to_tray(state: State<'_, AppPrefs>, enabled: bool) {
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("floating-lyrics") {
+        let _ = win.close();
+    }
+    app.state::<discord_rpc::DiscordRpcManager>().shutdown();
     app.state::<soloist::SoloistManager>().shutdown();
     app.exit(0);
+}
+
+#[tauri::command]
+fn set_window_material(app: AppHandle, material: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = window_vibrancy::clear_mica(&win);
+            let _ = window_vibrancy::clear_acrylic(&win);
+            match material.as_str() {
+                "mica" => {
+                    if window_vibrancy::apply_mica(&win, Some(true)).is_err() {
+                        let _ = window_vibrancy::apply_acrylic(&win, Some((10, 10, 14, 155)));
+                    }
+                }
+                "acrylic" => {
+                    let _ = window_vibrancy::apply_acrylic(&win, Some((10, 10, 14, 145)));
+                }
+                _ => {}
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, material);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_floating_lyrics(app: AppHandle) -> Result<bool, String> {
+    if let Some(win) = app.get_webview_window("floating-lyrics") {
+        let is_vis = win.is_visible().unwrap_or(false);
+        if is_vis {
+            let _ = win.close();
+            let _ = app.emit("semruk://floating-lyrics-state", false);
+            return Ok(false);
+        }
+        let _ = win.set_ignore_cursor_events(false);
+        let _ = win.show();
+        let _ = app.emit("semruk://floating-lyrics-state", true);
+        return Ok(true);
+    }
+
+    let win = WebviewWindowBuilder::new(
+        &app,
+        "floating-lyrics",
+        WebviewUrl::App("index.html#floating-lyrics".into()),
+    )
+    .title("Semruk Mini Sözler")
+    .inner_size(680.0, 132.0)
+    .min_inner_size(360.0, 90.0)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(true)
+    .shadow(false)
+    .build()
+    .map_err(|e| format!("Yüzen söz penceresi açılamadı: {e}"))?;
+
+    let _ = win.show();
+    let _ = app.emit("semruk://floating-lyrics-state", true);
+    Ok(true)
+}
+
+#[tauri::command]
+fn set_floating_lyrics_click_through(app: AppHandle, ignore: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("floating-lyrics") {
+        win.set_ignore_cursor_events(ignore)
+            .map_err(|e| format!("Tıklama geçirgenliği ayarlanamadı: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn is_floating_lyrics_open(app: AppHandle) -> bool {
+    app.get_webview_window("floating-lyrics")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -66,6 +154,8 @@ pub fn run() {
                 .build(),
         )
         .manage(soloist::SoloistManager::new())
+        .manage(discord_rpc::DiscordRpcManager::new())
+        .manage(smtc::SmtcManager::new())
         .manage(AppPrefs::default())
         .setup(|app| {
             // System Tray Menu
@@ -101,6 +191,7 @@ pub fn run() {
                         let _ = app.emit("semruk://media-action", "skip_prev");
                     }
                     "quit" => {
+                        app.state::<discord_rpc::DiscordRpcManager>().shutdown();
                         app.state::<soloist::SoloistManager>().shutdown();
                         app.exit(0);
                     }
@@ -133,17 +224,38 @@ pub fn run() {
                 .global_shortcut()
                 .register(Shortcut::new(None, Code::MediaTrackPrevious));
 
+            #[cfg(target_os = "windows")]
+            if let Some(main_win) = app.get_webview_window("main") {
+                if let Ok(hwnd) = main_win.hwnd() {
+                    let hwnd_raw = hwnd.0 as isize;
+                    app.state::<smtc::SmtcManager>()
+                        .init(app.handle().clone(), hwnd_raw);
+                    taskbar::install_taskbar_toolbar(app.handle().clone(), hwnd_raw);
+                }
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window
-                    .state::<AppPrefs>()
-                    .close_to_tray
-                    .load(Ordering::Relaxed)
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
+                if window.label() == "main" {
+                    if window
+                        .state::<AppPrefs>()
+                        .close_to_tray
+                        .load(Ordering::Relaxed)
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else if let Some(fl) = window.app_handle().get_webview_window("floating-lyrics")
+                    {
+                        let _ = fl.close();
+                    }
+                }
+            } else if let tauri::WindowEvent::Destroyed = event {
+                if window.label() == "floating-lyrics" {
+                    let _ = window
+                        .app_handle()
+                        .emit("semruk://floating-lyrics-state", false);
                 }
             }
         })
@@ -162,10 +274,20 @@ pub fn run() {
             cover_cache::cache_discover_covers,
             cover_cache::get_cover_cache_stats,
             cover_cache::clear_cover_cache,
+            credits::fetch_track_credits,
+            credits::fetch_artist_dossier,
+            discord_rpc::discord_get_status,
+            discord_rpc::discord_save_config,
+            discord_rpc::discord_update_presence,
+            smtc::smtc_update_metadata,
+            set_window_material,
             lyrics::lyrics_get_config,
             lyrics::lyrics_save_config,
             lyrics::lyrics_clear_cache,
             lyrics::lyrics_fetch,
+            toggle_floating_lyrics,
+            set_floating_lyrics_click_through,
+            is_floating_lyrics_open,
             set_close_to_tray,
             quit_app,
         ])
@@ -174,6 +296,9 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            app_handle
+                .state::<discord_rpc::DiscordRpcManager>()
+                .shutdown();
             app_handle.state::<soloist::SoloistManager>().shutdown();
         }
     });

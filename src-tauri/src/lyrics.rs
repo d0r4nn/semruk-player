@@ -445,7 +445,66 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
     Some(((mins as f64 * 60.0 + secs) * 1000.0).round() as u64)
 }
 
-fn parse_lrc_text(lrc: &str) -> Vec<LyricsLine> {
+fn parse_enhanced_lrc_words(
+    raw_text: &str,
+    line_start_ms: u64,
+    line_end_ms: u64,
+) -> Option<(String, Vec<LyricsSyllable>)> {
+    if !raw_text.contains('<') {
+        return None;
+    }
+
+    let mut words_raw: Vec<(u64, String)> = Vec::new();
+    let mut cursor = raw_text;
+
+    while let Some(open_idx) = cursor.find('<') {
+        let after_open = &cursor[open_idx + 1..];
+        let Some(close_rel) = after_open.find('>') else {
+            break;
+        };
+        let tag = &after_open[..close_rel];
+        let Some(ts_ms) = parse_lrc_timestamp(tag) else {
+            // Not a word timestamp tag, skip past '>'
+            cursor = &after_open[close_rel + 1..];
+            continue;
+        };
+
+        let after_tag = &after_open[close_rel + 1..];
+        let next_open = after_tag.find('<').unwrap_or(after_tag.len());
+        let segment = after_tag[..next_open].trim();
+        if !segment.is_empty() {
+            words_raw.push((ts_ms, segment.to_string()));
+        }
+        cursor = &after_tag[next_open..];
+    }
+
+    if words_raw.is_empty() {
+        return None;
+    }
+
+    let mut clean_parts: Vec<String> = Vec::with_capacity(words_raw.len());
+    let mut words: Vec<LyricsSyllable> = Vec::with_capacity(words_raw.len());
+
+    for i in 0..words_raw.len() {
+        let (w_start, ref w_text) = words_raw[i];
+        let w_end = if i + 1 < words_raw.len() {
+            words_raw[i + 1].0.max(w_start + 80)
+        } else {
+            line_end_ms.max(w_start.max(line_start_ms) + 250)
+        };
+        clean_parts.push(w_text.clone());
+        words.push(LyricsSyllable {
+            text: w_text.clone(),
+            start_ms: w_start,
+            end_ms: w_end,
+            is_part_of_word: Some(false),
+        });
+    }
+
+    Some((clean_parts.join(" "), words))
+}
+
+fn parse_lrc_text(lrc: &str) -> (Vec<LyricsLine>, bool) {
     let mut parsed: Vec<(u64, String)> = Vec::new();
     for raw_line in lrc.lines() {
         let mut cursor = raw_line.trim();
@@ -474,24 +533,44 @@ fn parse_lrc_text(lrc: &str) -> Vec<LyricsLine> {
 
     parsed.sort_by_key(|(ms, _)| *ms);
     let mut lines = Vec::with_capacity(parsed.len());
+    let mut has_word_timing = false;
+
     for i in 0..parsed.len() {
-        let (start_ms, ref text) = parsed[i];
+        let (start_ms, ref raw_text) = parsed[i];
         let next_start = if i + 1 < parsed.len() {
             parsed[i + 1].0
         } else {
             start_ms + 5000
         };
-        let is_inst = text.is_empty();
-        lines.push(LyricsLine {
-            start_ms,
-            end_ms: next_start.max(start_ms + 300),
-            text: if is_inst { "•••".to_string() } else { text.clone() },
-            words: None,
-            is_opposite_aligned: None,
-            is_instrumental: if is_inst { Some(true) } else { None },
-        });
+        let end_ms = next_start.max(start_ms + 300);
+
+        if let Some((clean_text, words)) = parse_enhanced_lrc_words(raw_text, start_ms, end_ms) {
+            has_word_timing = true;
+            lines.push(LyricsLine {
+                start_ms,
+                end_ms,
+                text: clean_text,
+                words: Some(words),
+                is_opposite_aligned: None,
+                is_instrumental: None,
+            });
+        } else {
+            let is_inst = raw_text.is_empty();
+            lines.push(LyricsLine {
+                start_ms,
+                end_ms,
+                text: if is_inst {
+                    "•••".to_string()
+                } else {
+                    raw_text.clone()
+                },
+                words: None,
+                is_opposite_aligned: None,
+                is_instrumental: if is_inst { Some(true) } else { None },
+            });
+        }
     }
-    lines
+    (lines, has_word_timing)
 }
 
 fn build_plain_lines(plain: &str) -> Vec<LyricsLine> {
@@ -646,12 +725,16 @@ fn lrclib_item_to_payload(track_id: &str, item: &Value) -> Option<LyricsPayload>
         .filter(|s| !s.is_empty());
 
     if let Some(lrc) = synced {
-        let lines = parse_lrc_text(lrc);
+        let (lines, has_word_timing) = parse_lrc_text(lrc);
         if !lines.is_empty() {
             return Some(LyricsPayload {
                 track_id: track_id.to_string(),
                 provider: "lrclib".to_string(),
-                sync_type: "line".to_string(),
+                sync_type: if has_word_timing {
+                    "syllable".to_string()
+                } else {
+                    "line".to_string()
+                },
                 lines,
                 plain_text: plain.map(|p| p.to_string()),
                 cached: false,
@@ -676,6 +759,84 @@ fn lrclib_item_to_payload(track_id: &str, item: &Value) -> Option<LyricsPayload>
     }
 
     None
+}
+
+async fn try_fetch_karalyr(
+    client: &reqwest::Client,
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Option<LyricsPayload> {
+    let duration_secs = (duration_ms / 1000).max(1);
+    let ua = "SemrukPlayer/2.0 (https://github.com/d0r4nn/semruk-player)";
+    let clean_title = clean_track_title(title);
+    let p_artist = primary_artist(artist);
+
+    let mut query = vec![
+        ("track_name", clean_title),
+        ("artist_name", p_artist),
+        ("duration", duration_secs.to_string()),
+    ];
+    if !album.trim().is_empty() {
+        query.push(("album_name", album.to_string()));
+    }
+
+    let resp = client
+        .get("https://karalyr.com/api/get")
+        .header("User-Agent", ua)
+        .timeout(Duration::from_secs(6))
+        .query(&query)
+        .send()
+        .await
+        .ok()?;
+
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let body = resp.text().await.ok()?;
+    let val = serde_json::from_str::<Value>(&body).ok()?;
+
+    let synced = val
+        .get("syncedLyrics")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())?;
+
+    let (lines, has_word_timing) = parse_lrc_text(synced);
+    if lines.is_empty() {
+        return None;
+    }
+
+    let has_karalyr_words = has_word_timing
+        || val
+            .get("karalyr")
+            .and_then(|k| k.get("has_word_timing"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+    if !has_karalyr_words {
+        // Let LRCLIB handle plain line sync unless Karalyr adds word timing
+        return None;
+    }
+
+    let plain = val
+        .get("plainLyrics")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    Some(LyricsPayload {
+        track_id: track_id.to_string(),
+        provider: "karalyr".to_string(),
+        sync_type: "syllable".to_string(),
+        lines,
+        plain_text: plain,
+        cached: false,
+        error_note: None,
+    })
 }
 
 async fn try_fetch_lrclib(
@@ -856,7 +1017,7 @@ pub async fn lyrics_fetch(
     let cfg = read_config_disk(&app);
     let spicy_mode = cfg.prefer_spicy && !cfg.spicy_api_key.trim().is_empty();
     let cache_key = fnv1a_hex(&format!(
-        "{track_id}::{}::{}::spicy={spicy_mode}",
+        "v2::{track_id}::{}::{}::spicy={spicy_mode}",
         title.to_lowercase(),
         artist.to_lowercase()
     ));
@@ -896,7 +1057,20 @@ pub async fn lyrics_fetch(
         }
     }
 
-    // 2. LRCLIB (free, synced .lrc + plain lyrics)
+    // 2. Karalyr (free, keyless word-synced Enhanced LRC)
+    if let Some(mut payload) =
+        try_fetch_karalyr(&client, &track_id, &title, &artist, &album, duration_ms).await
+    {
+        if note.is_some() {
+            payload.error_note = note;
+        }
+        if let Ok(json_str) = serde_json::to_string(&payload) {
+            let _ = fs::write(&cache_file, json_str);
+        }
+        return Ok(payload);
+    }
+
+    // 3. LRCLIB (free, synced .lrc + plain lyrics)
     if let Some(mut payload) =
         try_fetch_lrclib(&client, &track_id, &title, &artist, &album, duration_ms).await
     {

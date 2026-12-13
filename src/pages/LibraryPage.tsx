@@ -20,6 +20,8 @@ export const LibraryPage: React.FC = () => {
     playlists,
     tracks,
     savedTracks,
+    radarAlbumsCache,
+    searchResults,
     shortcuts,
     likedTrackIds,
     selectedPlaylistId,
@@ -59,7 +61,11 @@ export const LibraryPage: React.FC = () => {
   const selectedPlaylist =
     selectedPlaylistId === LIKED_PLAYLIST_ID
       ? likedVirtualPlaylist
-      : playlists.find((p) => p.id === selectedPlaylistId);
+      : (playlists.find((p) => p.id === selectedPlaylistId) ??
+        (selectedPlaylistId
+          ? (radarAlbumsCache[selectedPlaylistId] ??
+            searchResults?.playlists.find((p) => p.id === selectedPlaylistId))
+          : undefined));
 
   if (selectedPlaylist) {
     return <PlaylistView playlist={selectedPlaylist} onBack={closePlaylist} />;
